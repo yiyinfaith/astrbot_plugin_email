@@ -1,4 +1,4 @@
-import { CustomSelect } from "./custom-select.js?v=1.0.1";
+import { CustomSelect } from "./custom-select.js?v=1.0.2";
 
 const state = {
   bridge: null,
@@ -934,7 +934,7 @@ async function syncCurrent() {
 async function switchTab(tab) {
   state.activeTab = tab;
   if (tab !== "mailbox") setSelectedMessage(null);
-  document.querySelectorAll(".page-tabs button[data-tab]").forEach((button) => {
+  document.querySelectorAll(".nav-list button[data-tab]").forEach((button) => {
     const active = button.dataset.tab === tab;
     button.classList.toggle("active", active);
     button.setAttribute("aria-current", active ? "page" : "false");
@@ -1628,7 +1628,7 @@ function bindEvents() {
   selects.draftStatusFilter = new CustomSelect(elements.draftStatusFilter, { placeholder: "全部状态" });
   selects.draftAccount = new CustomSelect(elements.draftAccount, { placeholder: "选择发件账户" });
 
-  document.querySelectorAll(".page-tabs button[data-tab]").forEach((button) => {
+  document.querySelectorAll(".nav-list button[data-tab]").forEach((button) => {
     button.addEventListener("click", () => switchTab(button.dataset.tab));
   });
 
