@@ -1,0 +1,26 @@
+name: astrbot_plugin_email
+display_name: Agent 邮件中心
+desc: 面向 AstrBot 的个人多邮箱工作台：支持多账户 IMAP/SMTP 收发、账户级代理、SQLite 本地索引、附件收发、新邮件监控与人格转述、LLM 安全草稿二次确认，以及适配手机的 WebUI 邮件中心
+short_desc: 人机双用多邮箱工作台：Agent 安全查写邮件 + WebUI 邮件中心
+version: v1.0.0
+author: 一吟Faith
+logo: logo.png
+category: productivity
+repo: https://github.com/yiyinfaith/astrbot_plugin_email
+astrbot_version: ">=4.30.0,<5"
+views:
+  - name: mailbox
+    target: plugin_page
+    title: 邮件中心
+support_platforms:
+  - aiocqhttp
+  - telegram
+  - discord
+  - lark
+  - dingtalk
+  - wecom
+  - slack
+  - kook
+  - webchat
+help: |
+  插件介绍、配置与使用教程见 README.md 文件，也可在私聊发送 /email help 查看命令帮助。

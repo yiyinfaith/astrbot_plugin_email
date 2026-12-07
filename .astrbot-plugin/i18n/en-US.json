@@ -1,0 +1,13 @@
+{
+  "metadata": {
+    "display_name": "Agent Mail Center",
+    "short_desc": "Multi-account mailbox workbench for both humans and Agents",
+    "desc": "Personal multi-account email workbench for AstrBot with IMAP/SMTP, per-account proxies, local SQLite indexing, attachment management, proactive notifications, safe LLM drafts, and a responsive WebUI."
+  },
+  "views": {
+    "mailbox": {
+      "title": "Mail Center",
+      "description": "Read, compose, reply, forward, manage folders and attachments, and review Agent drafts."
+    }
+  }
+}
