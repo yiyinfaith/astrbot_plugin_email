@@ -22,7 +22,7 @@ from .core.accounts import (
     validate_account,
     visible_accounts,
 )
-from .core.config import config_get, one_line, safe_int
+from .core.config import config_get, one_line, resolve_cache_retention_days, safe_int
 from .core.constants import (
     EMAIL_ACCOUNT_TOOL,
     EMAIL_CANCEL_DRAFT_TOOL,
@@ -175,11 +175,8 @@ class EmailCenterPlugin(Star):
                 )
                 * 1024
                 * 1024,
-                retention_days=safe_int(
-                    config_get(self.config, "attachment_retention_days", 90),
-                    90,
-                    1,
-                    3650,
+                retention_days=resolve_cache_retention_days(
+                    self.config, legacy_key="attachment_retention_days", default=90
                 ),
             )
         return self._attachments

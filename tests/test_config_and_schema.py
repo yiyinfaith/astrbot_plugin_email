@@ -4,7 +4,11 @@ import json
 import re
 from pathlib import Path
 
-from astrbot_plugin_email.core.config import CONFIG_SECTIONS
+from astrbot_plugin_email.core.config import (
+    CONFIG_SECTIONS,
+    config_get,
+    resolve_cache_retention_days,
+)
 from astrbot_plugin_email.core.constants import (
     ASSET_VERSION,
     PLUGIN_NAME,
@@ -34,6 +38,26 @@ def test_schema_sections_and_removed_groups():
     account_items = schema["mail_accounts"]["templates"]["email_account"]["items"]
     for secret_key in ("password", "smtp_password", "proxy_password"):
         assert account_items[secret_key].get("secret") is True
+
+    # storage_settings 精简为 5 个核心项，底层调度参数内置不暴露
+    storage_items = schema["storage_settings"]["items"]
+    assert set(storage_items.keys()) == {
+        "local_index_enabled",
+        "local_index_all_folders",
+        "body_cache_mode",
+        "cache_retention_days",
+        "attachment_cache_max_total_mb",
+    }
+    # 统一缓存保留天数优先读新键，并平滑回退旧键
+    assert resolve_cache_retention_days(
+        {"storage_settings": {"cache_retention_days": 45, "body_cache_retention_days": 90}},
+        legacy_key="body_cache_retention_days",
+    ) == 45
+    assert resolve_cache_retention_days(
+        {"storage_settings": {"attachment_retention_days": 30}},
+        legacy_key="attachment_retention_days",
+    ) == 30
+    assert config_get({"storage_settings": {"local_index_sync_batch_size": 120}}, "local_index_sync_batch_size", 100) == 120
 
 
 def test_schema_exposes_builtin_placeholder_and_narration_prompt():

@@ -302,93 +302,40 @@
   },
   "storage_settings": {
     "type": "object",
-    "description": "索引、文件夹与缓存",
-    "hint": "控制 plugin_data 中的本地索引、渐进同步、正文和附件缓存；正文与附件分别计算总容量。",
+    "description": "本地索引与缓存",
+    "hint": "管理本地邮件列表索引、正文缓存和附件占用的磁盘空间；其余同步批大小与对账周期已内置稳健默认值。",
     "items": {
       "local_index_enabled": {
         "type": "bool",
         "description": "启用本地邮件头索引",
-        "hint": "保存邮件头、同步状态、草稿，并按正文缓存设置保存已读取的纯文本。",
+        "hint": "建议保持开启。开启后会在本地保存邮件列表，打开邮件中心和搜索邮件会快很多；如果邮箱有十几万封邮件且不想占本地空间，再考虑关闭。",
         "default": true
-      },
-      "local_index_initial_days": {
-        "type": "int",
-        "description": "首次索引最近天数",
-        "hint": "随后会分批向更早邮件回填，直到覆盖整个文件夹。",
-        "default": 90
-      },
-      "local_index_initial_max_messages": {
-        "type": "int",
-        "description": "首次索引最多邮件数",
-        "hint": "较早邮件会在后续轮询中继续回填。",
-        "default": 500
-      },
-      "local_index_sync_batch_size": {
-        "type": "int",
-        "description": "索引每轮邮件数",
-        "hint": "优先同步新增邮件，剩余额度用于回填历史邮件。",
-        "default": 100
-      },
-      "local_index_reconcile_interval_hours": {
-        "type": "int",
-        "description": "云端删除核对间隔（小时）",
-        "hint": "定期拉取云端 UID 集合，把已删除或移出的本地索引标记为失效。",
-        "default": 24
       },
       "local_index_all_folders": {
         "type": "bool",
-        "description": "后台渐进索引全部邮件文件夹",
-        "hint": "正常收件后逐个索引其他文件夹；主动通知仍只监控主文件夹。",
+        "description": "后台渐进索引全部 IMAP 文件夹",
+        "hint": "开启后除了收件箱，也会慢慢把已发送、归档等其他文件夹同步到本地方便浏览；关闭则只同步主收件箱，更省流量。新邮件提醒始终只盯主收件箱。",
         "default": true
-      },
-      "secondary_folders_per_poll": {
-        "type": "int",
-        "description": "每轮最多索引的次要文件夹数",
-        "hint": "填 0 可暂停次要文件夹后台索引，最大 10。",
-        "default": 1
-      },
-      "folder_list_refresh_interval_hours": {
-        "type": "int",
-        "description": "邮件文件夹清单刷新间隔（小时）",
-        "hint": "后台自动执行 IMAP LIST，范围 1 到 720 小时。",
-        "default": 6
       },
       "body_cache_mode": {
         "type": "string",
         "description": "邮件正文缓存模式",
-        "hint": "off 不保存正文；on_demand 缓存已读取的规范化纯文本，不批量下载历史正文。",
-        "options": ["off", "on_demand"],
+        "hint": "选 on_demand 时，只有你点开看过的邮件正文会存到本地，下次打开秒开；选 off 则不存本地，每次都直接从邮箱服务器现拉。",
+        "options": ["on_demand", "off"],
+        "labels": ["按需缓存已读正文 (on_demand)", "不缓存正文 (off)"],
         "default": "on_demand"
       },
-      "body_cache_retention_days": {
+      "cache_retention_days": {
         "type": "int",
-        "description": "正文缓存保留天数",
-        "hint": "按最后访问时间清理。",
-        "default": 90
-      },
-      "body_cache_max_total_mb": {
-        "type": "int",
-        "description": "正文缓存总容量（MiB）",
-        "hint": "完整保存纯文本，超过容量按最久未访问顺序清理；单封超过总容量时正常读取但不保存缓存。",
-        "default": 200
-      },
-      "attachment_retention_days": {
-        "type": "int",
-        "description": "附件保留天数",
-        "hint": "按最后访问时间清理可回收附件，默认 90 天；未完成草稿引用和传输中的文件受保护。",
+        "description": "本地缓存保留天数（正文与附件）",
+        "hint": "超过这么多天没再打开过的已缓存正文和下载附件会自动清理，腾出硬盘空间；还没发出去的草稿附件会被保护，不会被误删。",
         "default": 90
       },
       "attachment_cache_max_total_mb": {
         "type": "int",
         "description": "附件缓存总容量（MiB）",
-        "hint": "所有账户共享，默认 1024 MiB（1 GiB）。包括草稿附件和传输预留空间；空间不足时回收最久未访问且未被引用的附件，无法回收则拒绝新文件。",
+        "hint": "所有邮箱共用这份空间（默认 1024 MiB 约等于 1 GB），用来存下载的附件和草稿附件；快满时会自动清掉最久没看过且没被草稿占用的旧附件。正文缓存另外内置了 200 MiB 上限。",
         "default": 1024
-      },
-      "body_cache_purge_on_remote_delete": {
-        "type": "bool",
-        "description": "云端删除时清理正文缓存",
-        "hint": "建议保持开启。邮件移出当前文件夹后会先保留 24 小时供目标文件夹复用；仅在没有其他有效位置时清理，避免把移动误判为删除。",
-        "default": true
       }
     }
   }

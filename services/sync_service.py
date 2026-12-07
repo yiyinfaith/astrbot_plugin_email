@@ -10,7 +10,7 @@ from typing import Any
 from astrbot.api import logger
 
 from ..core.accounts import account_folder, account_key
-from ..core.config import config_get, one_line, safe_int
+from ..core.config import config_get, one_line, resolve_cache_retention_days, safe_int
 from ..core.constants import LOG_PREFIX
 from ..mail.imap_client import (
     MailboxChangedError,
@@ -102,8 +102,8 @@ class MailSyncService:
         )
 
     def body_cache_retention_days(self) -> int:
-        return safe_int(
-            config_get(self.plugin.config, "body_cache_retention_days", 90), 90, 1, 3650
+        return resolve_cache_retention_days(
+            self.plugin.config, legacy_key="body_cache_retention_days", default=90
         )
 
     def body_cache_max_total_bytes(self) -> int:
