@@ -5,7 +5,7 @@ short_desc: 人机双用多邮箱工作台：Agent 安全查写邮件 + WebUI �
 version: v1.1.0
 author: 一吟Faith
 logo: logo.png
-category: productivity
+category: 实用工具
 repo: https://github.com/yiyinfaith/astrbot_plugin_email
 astrbot_version: ">=4.30.0,<5"
 views:
