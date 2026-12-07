@@ -7,7 +7,13 @@
     <link rel="icon" href="data:," />
     <title>邮件中心</title>
     <script>
-      document.documentElement.dataset.theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      (function () {
+        var param = new URLSearchParams(window.location.search).get("theme");
+        var theme = param === "dark" || param === "light"
+          ? param
+          : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+      })();
     </script>
     <link rel="stylesheet" href="./style.css?v=1.0.0" />
   </head>
@@ -21,14 +27,14 @@
         </div>
         <div class="brand">
           <div class="brand-orb" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="4" width="20" height="16" rx="3" />
               <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
             </svg>
           </div>
           <div class="brand-copy">
             <strong>邮件中心</strong>
-            <small>Agent Mail Center</small>
+            <small>Agent Mail</small>
           </div>
         </div>
 
