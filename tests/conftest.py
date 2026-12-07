@@ -83,6 +83,14 @@ def _ensure_astrbot_stubs() -> None:
             return deco
 
         @staticmethod
+        def command(name: str, alias: set[str] | None = None):
+            def deco(fn):
+                fn._command_name = name
+                return fn
+
+            return deco
+
+        @staticmethod
         def command_group(name: str, alias: set[str] | None = None):
             def deco(fn):
                 def command(sub_name: str, alias: set[str] | None = None):

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shlex
-from collections.abc import Iterable
 from typing import Any
 
 from .config import config_get, one_line
@@ -125,54 +123,27 @@ def resolve_account(
         return name_matches[0], ""
     if len(name_matches) > 1:
         return None, "存在同名账户，请改用唯一的 account_id。"
+    lowered = selector.lower()
+    email_matches = [
+        item
+        for item in accounts
+        if str(item.get("email") or "").strip().lower() == lowered
+    ]
+    if len(email_matches) == 1:
+        return email_matches[0], ""
+    if len(email_matches) > 1:
+        return None, "存在相同邮箱地址的账户，请改用唯一的 account_id。"
     return None, f"未找到邮箱账户“{selector}”。"
 
 
-def command_payload(message: str, subcommands: str | Iterable[str]) -> str:
-    """提取子命令后的完整文本参数，同时支持英文命令和中文别名。"""
+def extract_command_args(message: str, command_name: str) -> list[str]:
+    """提取独立指令后的参数列表，兼容前导斜杠与多余空白。"""
     text = str(message or "").strip()
     if not text:
-        return ""
-    wanted = (
-        {subcommands.lower()}
-        if isinstance(subcommands, str)
-        else {str(item).lower() for item in subcommands if str(item).strip()}
-    )
-    try:
-        tokens = shlex.split(text)
-    except ValueError:
-        tokens = text.split()
-    for index, token in enumerate(tokens):
-        if token.lower() in wanted:
-            return " ".join(tokens[index + 1 :]).strip()
-    return ""
-
-
-def parse_send_payload(payload: str) -> tuple[str, str, str, str]:
-    head, separator, body = payload.partition("|")
-    if not separator:
-        raise ValueError("主题与正文之间缺少 | 分隔符。")
-    try:
-        parts = shlex.split(head)
-    except ValueError as exc:
-        raise ValueError("收件人或主题中的引号未正确闭合。") from exc
-    if len(parts) < 3:
-        raise ValueError("需要账户、收件人和主题。")
-    account, recipient = parts[0], parts[1]
-    subject = " ".join(parts[2:]).strip()
-    if not subject or not body.strip():
-        raise ValueError("主题和正文不能为空。")
-    return account, recipient, subject, body.strip()
-
-
-def parse_reply_payload(payload: str) -> tuple[str, int, str]:
-    parts = payload.split(maxsplit=2)
-    if len(parts) < 3:
-        raise ValueError("需要账户、邮件 UID 和回复正文。")
-    try:
-        uid = int(parts[1])
-    except ValueError as exc:
-        raise ValueError("邮件 UID 必须是正整数。") from exc
-    if uid <= 0 or not parts[2].strip():
-        raise ValueError("邮件 UID 和回复正文无效。")
-    return parts[0], uid, parts[2].strip()
+        return []
+    stripped = text.lstrip("/!！").strip()
+    if stripped.startswith(command_name):
+        rest = stripped[len(command_name) :].strip()
+        return rest.split() if rest else []
+    parts = stripped.split()
+    return parts[1:] if len(parts) > 1 else []

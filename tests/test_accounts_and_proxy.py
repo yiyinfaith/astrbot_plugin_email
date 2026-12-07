@@ -4,9 +4,7 @@ import pytest
 from astrbot_plugin_email.core.accounts import (
     account_owner_user_id,
     account_target_platform,
-    command_payload,
-    parse_reply_payload,
-    parse_send_payload,
+    extract_command_args,
     resolve_account,
     visible_accounts,
 )
@@ -23,23 +21,40 @@ def test_private_umo_extraction_and_platform_fallback():
     assert account_target_platform(acc2) == "aiocqhttp"
 
 
-def test_command_payload_supports_chinese_aliases():
-    en_payload = command_payload("/email send mail_1 user@example.com 主题|正文内容", ("send", "发送"))
-    assert parse_send_payload(en_payload) == ("mail_1", "user@example.com", "主题", "正文内容")
-
-    zh_payload = command_payload("/邮箱 发送 mail_1 user@example.com 测试主题|你好世界", ("send", "发送"))
-    assert parse_send_payload(zh_payload) == ("mail_1", "user@example.com", "测试主题", "你好世界")
-
-    zh_reply = command_payload("/邮箱 回复 mail_1 42 已收到，谢谢", ("reply", "回复"))
-    assert parse_reply_payload(zh_reply) == ("mail_1", 42, "已收到，谢谢")
+def test_extract_chinese_command_args():
+    assert extract_command_args("/查看邮箱 工作箱 2026-12-01", "查看邮箱") == [
+        "工作箱",
+        "2026-12-01",
+    ]
+    assert extract_command_args("查看邮件 1288", "查看邮件") == ["1288"]
+    assert extract_command_args("/查看邮件 工作箱 1288", "查看邮件") == ["工作箱", "1288"]
+    assert extract_command_args("邮箱列表", "邮箱列表") == []
 
 
 def test_visible_and_resolve_accounts():
     cfg = {
         "mail_accounts": [
-            {"account_id": "work", "name": "工作箱", "owner_user_id": "1001", "enabled": True},
-            {"account_id": "life", "name": "生活箱", "owner_user_id": "1002", "enabled": True},
-            {"account_id": "off", "name": "停用箱", "owner_user_id": "1001", "enabled": False},
+            {
+                "account_id": "work",
+                "name": "工作箱",
+                "email": "work@example.com",
+                "owner_user_id": "1001",
+                "enabled": True,
+            },
+            {
+                "account_id": "life",
+                "name": "生活箱",
+                "email": "life@example.com",
+                "owner_user_id": "1002",
+                "enabled": True,
+            },
+            {
+                "account_id": "off",
+                "name": "停用箱",
+                "email": "off@example.com",
+                "owner_user_id": "1001",
+                "enabled": False,
+            },
         ],
         "general_settings": {"admin_uids": ["9999"]},
     }
@@ -48,6 +63,12 @@ def test_visible_and_resolve_accounts():
 
     acc, err = resolve_account(visible_accounts(cfg, sender_id="1001"), "")
     assert err == "" and acc["account_id"] == "work"
+
+    # 支持按邮箱地址匹配
+    acc_by_email, err_email = resolve_account(
+        visible_accounts(cfg, sender_id="9999"), "LIFE@example.com"
+    )
+    assert err_email == "" and acc_by_email["account_id"] == "life"
 
     acc, err = resolve_account(visible_accounts(cfg, sender_id="9999"), "")
     assert acc is None and "请指定" in err

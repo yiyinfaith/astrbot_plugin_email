@@ -22,20 +22,15 @@ from ..core.accounts import (
 )
 from ..core.config import config_get, one_line, safe_int
 from ..core.constants import (
-    EMAIL_ACCOUNT_TOOL,
-    EMAIL_CANCEL_DRAFT_TOOL,
-    EMAIL_CONFIRM_SEND_TOOL,
-    EMAIL_CREATE_DRAFT_TOOL,
     EMAIL_LLM_TOOL_NAMES,
-    EMAIL_QUERY_TOOL_NAMES,
-    EMAIL_REPLY_TOOL,
+    EMAIL_READ_TOOL,
+    EMAIL_SEND_TOOL,
     EMAIL_TOOL_PROMPT_MARKER,
     LOG_PREFIX,
 )
 from ..core.prompts import get_prompt
 from ..mail.parser import ParsedMail
 from ..services.draft_service import (
-    confirmation_code_from_user_message,
     confirmation_present_in_user_message,
     normalize_confirmation_code,
 )
@@ -88,7 +83,7 @@ class EmailLlmToolHandler:
         except Exception:
             is_cron = False
         if platform_name == "cron" or is_cron:
-            return "出于安全原因，定时任务和其他合成事件不能调用邮件查询工具。"
+            return "出于安全原因，定时任务和其他合成事件不能调用邮件工具。"
         if not self.plugin._sender_id(event):
             return "无法识别当前私聊用户。"
         return ""
@@ -342,18 +337,6 @@ class EmailLlmToolHandler:
                 if str(getattr(tool, "name", "") or "") not in names
             ]
 
-    async def _has_cancellable_bot_draft(self, event: AstrMessageEvent) -> bool:
-        index = self.plugin._mail_index
-        if index is None:
-            return False
-        owner_umo = str(getattr(event, "unified_msg_origin", "") or "").strip()
-        owner_sender_id = self.plugin._sender_id(event)
-        if not owner_umo or not owner_sender_id:
-            return False
-        return await asyncio.to_thread(
-            index.has_cancellable_owned_bot_draft, owner_umo, owner_sender_id
-        )
-
     async def allowed_email_tool_names(self, event: AstrMessageEvent) -> set[str]:
         if self.guard_read_tool(event):
             return set()
@@ -379,21 +362,10 @@ class EmailLlmToolHandler:
             else []
         )
         allowed: set[str] = set()
-        if query_accounts:
-            allowed.add(EMAIL_ACCOUNT_TOOL)
-            allowed.update(EMAIL_QUERY_TOOL_NAMES)
+        if query_accounts or send_accounts:
+            allowed.add(EMAIL_READ_TOOL)
         if send_accounts:
-            allowed.add(EMAIL_ACCOUNT_TOOL)
-            allowed.add(EMAIL_CREATE_DRAFT_TOOL)
-            if any(account.get("query_enabled", True) for account in send_accounts):
-                allowed.add(EMAIL_REPLY_TOOL)
-            if await self._has_cancellable_bot_draft(event):
-                allowed.add(EMAIL_CANCEL_DRAFT_TOOL)
-            confirmation_code = confirmation_code_from_user_message(
-                await self.event_message_text(event)
-            )
-            if confirmation_code:
-                allowed.add(EMAIL_CONFIRM_SEND_TOOL)
+            allowed.add(EMAIL_SEND_TOOL)
         return allowed
 
     async def on_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
@@ -414,7 +386,7 @@ class EmailLlmToolHandler:
             f"{current_prompt}\n\n{EMAIL_TOOL_PROMPT_MARKER}\n"
             f"{get_prompt('email_tool_conversation')}"
         ).strip()
-        if remaining & {EMAIL_CREATE_DRAFT_TOOL, EMAIL_REPLY_TOOL}:
+        if EMAIL_SEND_TOOL in remaining:
             refs = [
                 {
                     "reference": f"message:{i}",
@@ -432,7 +404,7 @@ class EmailLlmToolHandler:
                     + json.dumps(refs, ensure_ascii=False)
                 )
 
-    async def list_accounts(self, event: AstrMessageEvent) -> str:
+    async def _list_accounts(self, event: AstrMessageEvent) -> str:
         guard_error = self.guard_read_tool(event)
         if guard_error:
             return self.tool_result(False, error=guard_error)
@@ -466,7 +438,7 @@ class EmailLlmToolHandler:
             True,
             count=len(results),
             accounts=results,
-            usage_hint="后续查询请优先使用唯一的 account_id。",
+            usage_hint="后续查询或发信请优先使用唯一的 account_id。",
         )
 
     async def _list_messages(
@@ -608,10 +580,10 @@ class EmailLlmToolHandler:
             separators=(",", ":"),
         )
 
-    async def query_mailbox(
+    async def read_email(
         self,
         event: AstrMessageEvent,
-        operation: str,
+        action: str = "list",
         account: str = "",
         since_date: str = "",
         limit: int = 10,
@@ -622,21 +594,23 @@ class EmailLlmToolHandler:
         guard_error = self.guard_read_tool(event)
         if guard_error:
             return self.tool_result(False, error=guard_error)
-        action = one_line(operation, 24).lower()
+        op = one_line(action, 24).lower()
+        if op == "accounts":
+            return await self._list_accounts(event)
         try:
             normalized_uid = int(uid)
         except (TypeError, ValueError):
             return self.tool_result(
-                False, error="uid 必须是正整数，或在 list/latest 时为 0。"
+                False, error="uid 必须是正整数，或在 list/latest/accounts 时为 0。"
             )
-        if action in {"attachments", "download_attachment"}:
+        if op in {"attachments", "download_attachment"}:
             if normalized_uid <= 0 or str(since_date or "").strip():
                 return self.tool_result(
                     False, error="附件操作需要正整数 uid，且不接受 since_date。"
                 )
-            if action == "attachments" and attachment_id:
+            if op == "attachments" and attachment_id:
                 return self.tool_result(False, error="附件列表操作不接受 attachment_id。")
-            if action == "download_attachment" and not attachment_id:
+            if op == "download_attachment" and not attachment_id:
                 return self.tool_result(
                     False, error="请使用附件列表返回的 part_id 作为 attachment_id。"
                 )
@@ -645,7 +619,7 @@ class EmailLlmToolHandler:
                 return self.tool_result(False, error=error)
             try:
                 target_folder = str(folder or account_folder(selected))
-                if action == "attachments":
+                if op == "attachments":
                     items = await self.plugin.sync_service.list_mail_attachments(
                         selected, normalized_uid, target_folder
                     )
@@ -678,34 +652,34 @@ class EmailLlmToolHandler:
             return self.tool_result(
                 False, error="folder 和 attachment_id 仅用于附件操作。"
             )
-        if action == "list":
+        if op == "list":
             if normalized_uid != 0:
                 return self.tool_result(
-                    False, error="operation=list 不接受 uid；请使用 operation=read。"
+                    False, error="action=list 不接受 uid；请使用 action=read。"
                 )
             return await self._list_messages(
                 event, account=account, since_date=since_date, limit=limit
             )
-        if action == "latest":
+        if op == "latest":
             if normalized_uid != 0:
                 return self.tool_result(
-                    False, error="operation=latest 不接受 uid；请使用 operation=read。"
+                    False, error="action=latest 不接受 uid；请使用 action=read。"
                 )
             return await self._get_latest_message(
                 event, account=account, since_date=since_date
             )
-        if action == "read":
+        if op == "read":
             if normalized_uid <= 0:
-                return self.tool_result(False, error="operation=read 需要正整数 uid。")
+                return self.tool_result(False, error="action=read 需要正整数 uid。")
             if str(since_date or "").strip():
-                return self.tool_result(False, error="operation=read 不接受 since_date。")
+                return self.tool_result(False, error="action=read 不接受 since_date。")
             return await self._show_message(event, normalized_uid, account=account)
         return self.tool_result(
             False,
-            error="operation 只能是 list、latest、read、attachments 或 download_attachment。",
+            error="action 只能是 accounts、list、latest、read、attachments 或 download_attachment。",
         )
 
-    async def create_draft(
+    async def _create_draft(
         self,
         event: AstrMessageEvent,
         recipient: str,
@@ -753,7 +727,7 @@ class EmailLlmToolHandler:
             message="草稿已保存但尚未发送。必须等待用户在下一条消息中原样输入确认指令。",
         )
 
-    async def create_reply_draft(
+    async def _create_reply_draft(
         self,
         event: AstrMessageEvent,
         uid: int,
@@ -811,7 +785,7 @@ class EmailLlmToolHandler:
             message="回复草稿已保存但尚未发送。必须等待用户在下一条消息中原样输入确认指令。",
         )
 
-    async def confirm_send(
+    async def _confirm_send(
         self, event: AstrMessageEvent, draft_id: str, confirmation_code: str
     ) -> str:
         guard_error = self.guard_write_tool(event)
@@ -856,7 +830,7 @@ class EmailLlmToolHandler:
             message="邮件已发送。",
         )
 
-    async def cancel_draft(self, event: AstrMessageEvent, draft_id: str) -> str:
+    async def _cancel_draft(self, event: AstrMessageEvent, draft_id: str) -> str:
         guard_error = self.guard_write_tool(event)
         if guard_error:
             return self.tool_result(False, error=guard_error)
@@ -879,4 +853,54 @@ class EmailLlmToolHandler:
             True,
             draft=await asyncio.to_thread(self.draft_tool_payload, cancelled),
             message="草稿已取消，不会发送。",
+        )
+
+    async def send_email(
+        self,
+        event: AstrMessageEvent,
+        action: str = "draft",
+        account: str = "",
+        recipient: str = "",
+        subject: str = "",
+        body: str = "",
+        uid: int = 0,
+        folder: str = "",
+        attachments: list[str] | None = None,
+        draft_id: str = "",
+        confirmation_code: str = "",
+    ) -> str:
+        guard_error = self.guard_write_tool(event)
+        if guard_error:
+            return self.tool_result(False, error=guard_error)
+        op = one_line(action, 24).lower()
+        if op == "draft":
+            return await self._create_draft(
+                event,
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                account=account,
+                attachments=attachments,
+            )
+        if op == "reply":
+            return await self._create_reply_draft(
+                event,
+                uid=uid,
+                body=body,
+                account=account,
+                folder=folder,
+                attachments=attachments,
+            )
+        if op == "confirm":
+            if not str(draft_id or "").strip() or not str(confirmation_code or "").strip():
+                return self.tool_result(
+                    False, error="action=confirm 需要提供 draft_id 和 confirmation_code。"
+                )
+            return await self._confirm_send(event, draft_id, confirmation_code)
+        if op == "cancel":
+            if not str(draft_id or "").strip():
+                return self.tool_result(False, error="action=cancel 需要提供 draft_id。")
+            return await self._cancel_draft(event, draft_id)
+        return self.tool_result(
+            False, error="action 只能是 draft、reply、confirm 或 cancel。"
         )

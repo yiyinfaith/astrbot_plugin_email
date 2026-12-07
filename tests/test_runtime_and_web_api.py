@@ -6,12 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from astrbot_plugin_email.core.constants import (
-    EMAIL_ACCOUNT_TOOL,
-    EMAIL_CANCEL_DRAFT_TOOL,
-    EMAIL_CONFIRM_SEND_TOOL,
-    EMAIL_CREATE_DRAFT_TOOL,
-    EMAIL_QUERY_TOOL,
-    EMAIL_REPLY_TOOL,
+    EMAIL_READ_TOOL,
+    EMAIL_SEND_TOOL,
 )
 from astrbot_plugin_email.mail.parser import ParsedMail
 from astrbot_plugin_email.main import EmailCenterPlugin
@@ -183,42 +179,114 @@ def test_llm_tool_pruning_and_confirmation_gate(tmp_path: Path):
         get_messages=lambda: [],
     )
     req = SimpleNamespace(
-        func_tool=_FakeToolSet(
-            [
-                EMAIL_ACCOUNT_TOOL,
-                EMAIL_QUERY_TOOL,
-                EMAIL_CREATE_DRAFT_TOOL,
-                EMAIL_REPLY_TOOL,
-                EMAIL_CONFIRM_SEND_TOOL,
-                EMAIL_CANCEL_DRAFT_TOOL,
-            ]
-        ),
+        func_tool=_FakeToolSet([EMAIL_READ_TOOL, EMAIL_SEND_TOOL]),
         system_prompt="",
     )
     asyncio.run(plugin.inject_email_tool_conversation_rules(event, req))
-    # 没有确认码也没有待取消草稿，confirm_send 和 cancel_draft 必须被裁剪
-    assert set(req.func_tool.names()) == {
-        EMAIL_ACCOUNT_TOOL,
-        EMAIL_QUERY_TOOL,
-        EMAIL_CREATE_DRAFT_TOOL,
-        EMAIL_REPLY_TOOL,
-    }
-    assert "email_query_mailbox" in req.system_prompt
+    assert set(req.func_tool.names()) == {EMAIL_READ_TOOL, EMAIL_SEND_TOOL}
+    assert "read_email" in req.system_prompt
+    assert "send_email" in req.system_prompt
     assert "总结" not in req.system_prompt
+
+    # 关闭 LLM 写信时，应自动裁剪 send_email，只保留 read_email
+    plugin.config["llm_write_settings"]["llm_mail_write_enabled"] = False
+    req_readonly = SimpleNamespace(
+        func_tool=_FakeToolSet([EMAIL_READ_TOOL, EMAIL_SEND_TOOL]),
+        system_prompt="",
+    )
+    asyncio.run(plugin.inject_email_tool_conversation_rules(event, req_readonly))
+    assert set(req_readonly.func_tool.names()) == {EMAIL_READ_TOOL}
+    plugin.config["llm_write_settings"]["llm_mail_write_enabled"] = True
+
+    # 通过 read_email(action="accounts") 查询账户
+    accounts_res = json.loads(asyncio.run(plugin.read_email(event, action="accounts")))
+    assert accounts_res["success"] is True
+    assert accounts_res["count"] == 1
 
     # 创建草稿并在同一轮尝试直接确认（应被拒绝）
     created = json.loads(
         asyncio.run(
-            plugin.tool_create_draft(event, "alice@example.com", "问候", "你好 Alice")
+            plugin.send_email(
+                event,
+                action="draft",
+                recipient="alice@example.com",
+                subject="问候",
+                body="你好 Alice",
+            )
         )
     )
     assert created["success"] is True
     code = created["draft"]["confirmation_code"]
     draft_id = created["draft"]["draft_id"]
 
-    denied = json.loads(asyncio.run(plugin.tool_confirm_send(event, draft_id, code)))
+    denied = json.loads(
+        asyncio.run(
+            plugin.send_email(
+                event, action="confirm", draft_id=draft_id, confirmation_code=code
+            )
+        )
+    )
     assert denied["success"] is False
     assert "严格匹配" in denied["error"]
+
+    # 取消草稿应成功
+    cancelled = json.loads(
+        asyncio.run(plugin.send_email(event, action="cancel", draft_id=draft_id))
+    )
+    assert cancelled["success"] is True
+    assert cancelled["draft"]["status"] == "cancelled"
+
+
+def test_flat_chinese_commands(tmp_path: Path, monkeypatch):
+    plugin = _make_plugin(tmp_path)
+    sample_mail = ParsedMail(
+        uid=88,
+        subject="项目周报",
+        from_name="Alice",
+        from_addr="alice@example.com",
+        reply_to="alice@example.com",
+        date="2026-12-07 09:30:00",
+        timestamp=1796607000.0,
+        body="本周进度一切顺利。",
+        has_attachments=True,
+        message_id="<88@example.com>",
+        references="",
+    )
+
+    async def fake_query_headers(account, since, limit):
+        return [sample_mail]
+
+    async def fake_fetch_detail(account, uid):
+        assert uid == 88
+        return sample_mail
+
+    monkeypatch.setattr(plugin.sync_service, "query_mail_headers", fake_query_headers)
+    monkeypatch.setattr(plugin.sync_service, "fetch_remote_detail", fake_fetch_detail)
+
+    def make_event(msg: str):
+        return SimpleNamespace(
+            unified_msg_origin="qq_main:FriendMessage:1001",
+            message_str=msg,
+            get_sender_id=lambda: "1001",
+            get_message_type=lambda: "FriendMessage",
+            is_private_chat=lambda: True,
+            plain_result=lambda text: text,
+        )
+
+    async def collect(agen):
+        return [item async for item in agen]
+
+    help_out = asyncio.run(collect(plugin.cmd_mail_help(make_event("邮箱帮助"))))
+    assert "邮箱列表" in help_out[0] and "查看邮箱" in help_out[0] and "查看邮件" in help_out[0]
+
+    list_out = asyncio.run(collect(plugin.cmd_mail_accounts(make_event("邮箱列表"))))
+    assert "主邮箱" in list_out[0]
+
+    box_out = asyncio.run(collect(plugin.cmd_view_mailbox(make_event("查看邮箱 主邮箱"))))
+    assert "UID 88" in box_out[0] and "项目周报" in box_out[0]
+
+    mail_out = asyncio.run(collect(plugin.cmd_view_mail(make_event("查看邮件 88"))))
+    assert "本周进度一切顺利" in mail_out[0] and "UID 88" in mail_out[0]
 
 
 def test_web_api_user_quick_send_and_bot_draft_protection(tmp_path: Path, monkeypatch):

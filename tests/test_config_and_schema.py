@@ -86,9 +86,13 @@ def test_metadata_and_i18n_v430_spec():
     assert "views:" in metadata_text
     assert "target: plugin_page" in metadata_text
 
-    # 确认没有使用已废弃的 @register 或 text_chat
+    # 确认没有使用已废弃的 @register 或 text_chat，且不使用 command_group 与 tool_ 前缀
     main_text = (ROOT / "main.py").read_text(encoding="utf-8")
     assert "@register" not in main_text
+    assert "command_group" not in main_text
+    assert "def tool_" not in main_text
+    for cmd in ('@filter.command("邮箱帮助")', '@filter.command("邮箱列表")', '@filter.command("查看邮箱")', '@filter.command("查看邮件")'):
+        assert cmd in main_text
     notif_text = (ROOT / "services" / "notification_service.py").read_text(encoding="utf-8")
     assert "text_chat" not in notif_text
     assert "llm_generate" in notif_text

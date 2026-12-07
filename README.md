@@ -21,7 +21,7 @@
    - `target_platform`：目标消息平台名或实例 ID（如 `aiocqhttp`、`telegram`、`discord`、`lark`）；
    - `email`、`username`、`password`（请使用邮箱服务商签发的**应用密码或授权码**，不要填网页登录密码）；
    - IMAP / SMTP 主机、端口与安全模式。
-3. 保存配置后，在私聊发送 `/email test` 或打开 **插件 → Agent 邮件中心 → 邮件中心 → 账户概览** 点击 **测试连接** 验证登录。
+3. 保存配置后，打开 **插件 → Agent 邮件中心 → 邮件中心 → 账户概览** 点击 **测试连接** 验证登录，或在私聊发送 `邮箱列表` 查看可用邮箱。
 
 ### 常见邮箱服务器参考
 
@@ -33,45 +33,37 @@
 
 > 当前版本支持用户名 + 应用密码/授权码认证，不支持 OAuth2。账户级代理填写 `proxy_host` 时只填主机名或 IP（如 `127.0.0.1`），不要带 `http://` 或 `socks5://` 前缀。
 
-## 私聊命令
+## 私聊指令
 
-所有命令均限私聊执行，支持 `/email` 与 `/邮箱` 前缀及中文子命令别名：
+所有指令均限私聊执行，均为独立中文指令（无指令组）：
 
-| 命令 | 说明 |
+| 指令 | 说明 |
 | --- | --- |
-| `/email help`（`/邮箱 帮助`） | 查看命令帮助 |
-| `/email status [账户]`（`/邮箱 状态`） | 查看邮箱状态、索引进度与正文缓存 |
-| `/email test [账户]`（`/邮箱 测试`） | 测试 IMAP 与 SMTP 登录（仅执行 NOOP，不发测试信） |
-| `/email check [账户]`（`/邮箱 检查`） | 立即检查新邮件并推送通知（首次自动建立 UID 基线） |
-| `/email sync [账户]`（`/邮箱 同步`） | 立即同步本地索引并核对云端删除状态 |
-| `/email list <账户> [YYYY-MM-DD]`（`/邮箱 列表`） | 列出指定日期以来的邮件（默认近 7 天） |
-| `/email show <账户> <UID>`（`/邮箱 详情`） | 查看指定 UID 邮件正文详情 |
-| `/email send <账户> <收件人> <主题>\|<正文>`（`/邮箱 发送`） | 发送纯文本邮件（主题与正文用半角 `\|` 分隔） |
-| `/email reply <账户> <UID> <正文>`（`/邮箱 回复`） | 保留线程头（`In-Reply-To` / `References`）回复邮件 |
+| `邮箱帮助` | 查看指令说明 |
+| `邮箱列表` | 列出当前可用邮箱账户、运行状态与索引数 |
+| `查看邮箱 <邮箱名或ID> [YYYY-MM-DD]` | 查看指定邮箱中的近期邮件（唯一邮箱时可省略邮箱名） |
+| `查看邮件 <UID>` 或 `查看邮件 <邮箱名或ID> <UID>` | 查看指定邮件的详细正文与附件信息 |
 
 示例：
 
 ```text
-/email list personal_mail 2026-07-01
-/email show personal_mail 1288
-/email send personal_mail recipient@example.com 会议确认|明天上午十点准时开始。
-/email reply personal_mail 1288 收到，已同步安排。
+邮箱列表
+查看邮箱 工作邮箱
+查看邮箱 工作邮箱 2026-12-01
+查看邮件 1288
+查看邮件 工作邮箱 1288
 ```
 
 ## Agent 函数工具
 
-插件在真实用户私聊中按权限动态注入所需工具（非私聊或定时任务等合成事件自动移除）：
+插件在真实用户私聊中按权限动态提供精简的通用工具（非私聊或定时任务等合成事件自动移除）：
 
 | 工具名 | 说明 |
 | --- | --- |
-| `email_list_accounts` | 列出当前用户可用的邮箱账户 |
-| `email_query_mailbox` | 按 `operation` 执行 `list`、`latest`、`read`、`attachments`、`download_attachment` |
-| `email_create_draft` | 创建新邮件草稿（需开启 `llm_mail_write_enabled`） |
-| `email_create_reply_draft` | 为指定 UID 创建带线程头的回复草稿（默认不复制原邮件附件） |
-| `email_confirm_send` | 验证下一条用户真实私聊消息中的 `确认发送 <确认码>` 后原子发送 |
-| `email_cancel_draft` | 取消当前用户未发送的 Agent 草稿 |
+| `read_email` | 统一只读查询：`action` 支持 `accounts`（列邮箱）、`list`（列最近邮件）、`latest`（读最新正文）、`read`（按 UID 读正文）、`attachments`（附件清单）、`download_attachment`（下载附件至私聊） |
+| `send_email` | 统一写信与确认流（需开启 `llm_mail_write_enabled`）：`action` 支持 `draft`（起草新邮件）、`reply`（起草线程回复）、`confirm`（核验确认码并发送）、`cancel`（取消未发送草稿） |
 
-**安全草稿规则**：Agent 调用写信工具只会写入本地 `pending_review` 草稿，返回收件人、主题、正文、附件明细及一次性确认指令（如 `确认发送 ABCD-2345`）。用户须在**下一条独立私聊消息**原样发送确认指令，或在 WebUI 邮件中心人工审核通过后才能发送；编辑草稿会使旧确认码立即失效。
+**安全草稿规则**：Agent 调用 `send_email` 的 `draft` / `reply` 只会写入本地 `pending_review` 草稿，返回收件人、主题、正文、附件明细及一次性确认指令（如 `确认发送 ABCD-2345`）。用户须在**下一条独立私聊消息**原样发送确认指令，或在 WebUI 邮件中心人工审核通过后才能发送；编辑草稿会使旧确认码立即失效。
 
 ## 通知与转述配置说明
 

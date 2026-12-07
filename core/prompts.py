@@ -10,12 +10,8 @@ REQUIRED_PROMPTS = {
     "direct_narration_tool_output",
     "cron_narration_note",
     "email_tool_conversation",
-    "tool_list_accounts_description",
-    "tool_query_mailbox_description",
-    "tool_create_draft_description",
-    "tool_create_reply_draft_description",
-    "tool_confirm_send_description",
-    "tool_cancel_draft_description",
+    "read_email_description",
+    "send_email_description",
 }
 
 

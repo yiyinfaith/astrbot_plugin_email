@@ -24,12 +24,8 @@ from .core.accounts import (
 )
 from .core.config import config_get, one_line, resolve_cache_retention_days, safe_int
 from .core.constants import (
-    EMAIL_ACCOUNT_TOOL,
-    EMAIL_CANCEL_DRAFT_TOOL,
-    EMAIL_CONFIRM_SEND_TOOL,
-    EMAIL_CREATE_DRAFT_TOOL,
-    EMAIL_QUERY_TOOL,
-    EMAIL_REPLY_TOOL,
+    EMAIL_READ_TOOL,
+    EMAIL_SEND_TOOL,
     LOG_PREFIX,
     PLUGIN_NAME,
 )
@@ -263,15 +259,11 @@ class EmailCenterPlugin(Star):
         """按当前用户能力裁剪邮件工具，并注入精简安全交互规则。"""
         await self.tool_handler.on_llm_request(event, req)
 
-    @_email_llm_tool(EMAIL_ACCOUNT_TOOL, "tool_list_accounts_description")
-    async def tool_list_accounts(self, event: AstrMessageEvent) -> str:
-        return await self.tool_handler.list_accounts(event)
-
-    @_email_llm_tool(EMAIL_QUERY_TOOL, "tool_query_mailbox_description")
-    async def tool_query_mailbox(
+    @_email_llm_tool(EMAIL_READ_TOOL, "read_email_description")
+    async def read_email(
         self,
         event: AstrMessageEvent,
-        operation: str,
+        action: str = "list",
         account: str = "",
         since_date: str = "",
         limit: int = 10,
@@ -279,9 +271,9 @@ class EmailCenterPlugin(Star):
         folder: str = "",
         attachment_id: str = "",
     ) -> str:
-        return await self.tool_handler.query_mailbox(
+        return await self.tool_handler.read_email(
             event,
-            operation=operation,
+            action=action,
             account=account,
             since_date=since_date,
             limit=limit,
@@ -290,118 +282,57 @@ class EmailCenterPlugin(Star):
             attachment_id=attachment_id,
         )
 
-    @_email_llm_tool(EMAIL_CREATE_DRAFT_TOOL, "tool_create_draft_description")
-    async def tool_create_draft(
+    @_email_llm_tool(EMAIL_SEND_TOOL, "send_email_description")
+    async def send_email(
         self,
         event: AstrMessageEvent,
-        recipient: str,
-        subject: str,
-        body: str,
+        action: str = "draft",
         account: str = "",
+        recipient: str = "",
+        subject: str = "",
+        body: str = "",
+        uid: int = 0,
+        folder: str = "",
         attachments: list[str] | None = None,
+        draft_id: str = "",
+        confirmation_code: str = "",
     ) -> str:
-        return await self.tool_handler.create_draft(
+        return await self.tool_handler.send_email(
             event,
+            action=action,
+            account=account,
             recipient=recipient,
             subject=subject,
             body=body,
-            account=account,
-            attachments=attachments,
-        )
-
-    @_email_llm_tool(EMAIL_REPLY_TOOL, "tool_create_reply_draft_description")
-    async def tool_create_reply_draft(
-        self,
-        event: AstrMessageEvent,
-        uid: int,
-        body: str,
-        account: str = "",
-        folder: str = "",
-        attachments: list[str] | None = None,
-    ) -> str:
-        return await self.tool_handler.create_reply_draft(
-            event,
             uid=uid,
-            body=body,
-            account=account,
             folder=folder,
             attachments=attachments,
+            draft_id=draft_id,
+            confirmation_code=confirmation_code,
         )
 
-    @_email_llm_tool(EMAIL_CONFIRM_SEND_TOOL, "tool_confirm_send_description")
-    async def tool_confirm_send(
-        self,
-        event: AstrMessageEvent,
-        draft_id: str,
-        confirmation_code: str,
-    ) -> str:
-        return await self.tool_handler.confirm_send(event, draft_id, confirmation_code)
+    # ---------- 独立中文私聊指令 ----------
 
-    @_email_llm_tool(EMAIL_CANCEL_DRAFT_TOOL, "tool_cancel_draft_description")
-    async def tool_cancel_draft(self, event: AstrMessageEvent, draft_id: str) -> str:
-        return await self.tool_handler.cancel_draft(event, draft_id)
-
-    # ---------- 私聊命令集 ----------
-
-    @filter.command_group("email", alias={"邮箱"})
-    def email_group(self):
-        """管理邮箱账户，检查、查询、发送和回复邮件"""
-        pass
-
-    @email_group.command("help", alias={"帮助"})
-    async def cmd_help(self, event: AstrMessageEvent):
-        """查看 Agent 邮件中心命令帮助"""
+    @filter.command("邮箱帮助")
+    async def cmd_mail_help(self, event: AstrMessageEvent):
+        """查看 Agent 邮件中心指令帮助"""
         async for result in self.command_handler.handle_help(event):
             yield result
 
-    @email_group.command("status", alias={"状态"})
-    async def cmd_status(self, event: AstrMessageEvent, account: str = ""):
-        """查看可用邮箱及最近检查状态"""
-        async for result in self.command_handler.handle_status(event, account):
+    @filter.command("邮箱列表")
+    async def cmd_mail_accounts(self, event: AstrMessageEvent):
+        """查看当前可用的邮箱账户列表"""
+        async for result in self.command_handler.handle_list_accounts(event):
             yield result
 
-    @email_group.command("test", alias={"测试"})
-    async def cmd_test(self, event: AstrMessageEvent, account: str = ""):
-        """测试邮箱的 IMAP 和 SMTP 登录"""
-        async for result in self.command_handler.handle_test(event, account):
+    @filter.command("查看邮箱")
+    async def cmd_view_mailbox(self, event: AstrMessageEvent):
+        """查看指定邮箱中的近期邮件列表"""
+        async for result in self.command_handler.handle_view_mailbox(event):
             yield result
 
-    @email_group.command("check", alias={"检查"})
-    async def cmd_check(self, event: AstrMessageEvent, account: str = ""):
-        """立即检查新邮件并通知绑定用户"""
-        async for result in self.command_handler.handle_check(event, account):
-            yield result
-
-    @email_group.command("sync", alias={"同步"})
-    async def cmd_sync(self, event: AstrMessageEvent, account: str = ""):
-        """同步本地邮件头索引并核对云端删除状态"""
-        async for result in self.command_handler.handle_sync(event, account):
-            yield result
-
-    @email_group.command("list", alias={"列表"})
-    async def cmd_list(
-        self, event: AstrMessageEvent, account: str, since_date: str = ""
-    ):
-        """列出邮箱中指定日期以来的邮件"""
-        async for result in self.command_handler.handle_list(
-            event, account, since_date
-        ):
-            yield result
-
-    @email_group.command("show", alias={"详情"})
-    async def cmd_show(self, event: AstrMessageEvent, account: str, uid: int):
-        """查看指定 UID 邮件的详情和正文"""
-        async for result in self.command_handler.handle_show(event, account, uid):
-            yield result
-
-    @email_group.command("send", alias={"发送"})
-    async def cmd_send(self, event: AstrMessageEvent):
-        """使用指定邮箱发送纯文本邮件"""
-        async for result in self.command_handler.handle_send(event):
-            yield result
-
-    @email_group.command("reply", alias={"回复"})
-    async def cmd_reply(self, event: AstrMessageEvent):
-        """回复指定 UID 的邮件并保留线程信息"""
-        async for result in self.command_handler.handle_reply(event):
+    @filter.command("查看邮件")
+    async def cmd_view_mail(self, event: AstrMessageEvent):
+        """查看指定邮件的详细内容"""
+        async for result in self.command_handler.handle_view_mail(event):
             yield result
