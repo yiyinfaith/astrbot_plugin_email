@@ -2,8 +2,8 @@ from __future__ import annotations
 
 PLUGIN_NAME = "astrbot_plugin_email"
 PLUGIN_DISPLAY_NAME = "Agent 邮件中心"
-PLUGIN_VERSION = "1.0.0"
-ASSET_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.0.1"
+ASSET_VERSION = "1.0.1"
 
 PAGE_API_PREFIX = f"/{PLUGIN_NAME}"
 LOG_PREFIX = "[EmailCenter]"

@@ -6,7 +6,7 @@ import smtplib
 import ssl
 from collections.abc import Iterable
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any
 
 from ..core.proxy import ProxyConfig, create_connection, proxy_config_from_account
@@ -68,6 +68,13 @@ def _validate_header(value: str, label: str) -> str:
     return cleaned
 
 
+def _set_origin_headers(message: EmailMessage, from_addr: str) -> None:
+    """RFC 5322 要求 Date；缺少 Date / Message-ID 的邮件常被判为垃圾邮件。"""
+    message["Date"] = formatdate(localtime=True)
+    domain = from_addr.rsplit("@", 1)[-1].strip() or None
+    message["Message-ID"] = make_msgid(domain=domain)
+
+
 def _connect(account: dict[str, Any], timeout: int):
     host = str(account.get("smtp_host") or "").strip()
     try:
@@ -91,9 +98,13 @@ def _connect(account: dict[str, Any], timeout: int):
             if proxy.enabled
             else smtplib.SMTP(host, port, timeout=timeout)
         )
-        client.ehlo()
-        client.starttls(context=context)
-        client.ehlo()
+        try:
+            client.ehlo()
+            client.starttls(context=context)
+            client.ehlo()
+        except BaseException:
+            client.close()
+            raise
         return client
     raise ValueError("SMTP 安全模式仅支持 ssl 或 starttls。")
 
@@ -119,6 +130,7 @@ def build_message(
     message = EmailMessage()
     sender_name = str(account.get("sender_name") or "AstrBot").strip()
     message["From"] = formataddr((sender_name, from_addr))
+    _set_origin_headers(message, from_addr)
     message["To"] = to_addr
     message["Subject"] = subject
     if original and original.message_id:
@@ -169,6 +181,7 @@ def build_draft_message(
     message = EmailMessage()
     sender_name = str(account.get("sender_name") or "AstrBot").strip()
     message["From"] = formataddr((sender_name, from_addr))
+    _set_origin_headers(message, from_addr)
     message["To"] = ", ".join(to_values)
     if cc_values:
         message["Cc"] = ", ".join(cc_values)

@@ -466,7 +466,8 @@ class MailNotificationService:
                 },
             },
             description=f"转述 {account_display_name(account)} 的新邮件",
-            timezone=str(getattr(run_at.tzinfo, "key", "") or "Asia/Shanghai"),
+            # run_at 已带时区偏移；无 IANA 名称时交给 AstrBot 使用系统时区
+            timezone=str(getattr(run_at.tzinfo, "key", "") or "") or None,
             enabled=True,
             persistent=True,
             run_once=True,

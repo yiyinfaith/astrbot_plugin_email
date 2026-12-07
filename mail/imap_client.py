@@ -490,6 +490,17 @@ class ImapMailbox:
         security = str(self.account.get("imap_security") or "ssl").lower()
         if not host or not username or not password:
             raise ValueError("IMAP 配置不完整，请检查服务器、用户名和授权码。")
+        try:
+            self._open(host, port, username, password, security)
+        except BaseException:
+            # __enter__ 失败时 __exit__ 不会被调用，需在此释放已建立的连接
+            self._shutdown()
+            raise
+        return self
+
+    def _open(
+        self, host: str, port: int, username: str, password: str, security: str
+    ) -> None:
         context = ssl.create_default_context()
         proxy = proxy_config_from_account(self.account)
         if security == "ssl":
@@ -530,19 +541,40 @@ class ImapMailbox:
             )
             if status != "OK":
                 raise RuntimeError(f"无法打开 IMAP 文件夹：{self.folder}")
-        return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
-        if self.connection is None:
+    def _shutdown(self) -> None:
+        connection = self.connection
+        self.connection = None
+        if connection is None:
             return
         try:
-            self.connection.close()
+            connection.shutdown()
         except Exception:
             pass
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        connection = self.connection
+        if connection is None:
+            return
+        if getattr(connection, "state", "") == "SELECTED":
+            try:
+                if self.readonly:
+                    connection.close()
+                else:
+                    # 可写模式下 CLOSE 会永久清除文件夹内所有带 \Deleted 标记的邮件，
+                    # 包括其他客户端标记但尚未清除的邮件；改用 UNSELECT 或直接登出。
+                    capabilities = {
+                        str(item).upper() for item in connection.capabilities or ()
+                    }
+                    if "UNSELECT" in capabilities:
+                        connection.unselect()
+            except Exception:
+                pass
         try:
-            self.connection.logout()
+            connection.logout()
         except Exception:
             pass
+        self.connection = None
 
     @property
     def conn(self):
@@ -697,13 +729,68 @@ class ImapMailbox:
             raise ValueError("邮件 MIME 结构过大。")
         marker = re.search(rb"\bBODYSTRUCTURE\s+", raw, flags=re.I)
         if marker is None:
-            raise RuntimeError("IMAP 服务器未返回邮件 MIME 结构。")
+            # UID 不存在时服务器只回 OK 而不返回任何 FETCH 数据
+            raise MailNotFoundError(f"IMAP UID {uid} 不存在或已无法读取。")
         structure, end = _parse_structure_value(raw, marker.end())
         envelope = raw[: marker.start()] + raw[end:]
         uid_values = re.findall(rb"\bUID\s+(\d+)\b", envelope, flags=re.I)
         if not uid_values or any(int(value) != int(uid) for value in uid_values):
             raise ValueError("IMAP 返回的邮件 UID 与请求不符。")
         return _structure_parts(structure)
+
+    def fetch_attachment_flags(self, uids: list[int]) -> dict[int, bool]:
+        """批量读取 BODYSTRUCTURE，返回 {uid: 是否含附件}；单封解析失败时跳过该封。"""
+        flags: dict[int, bool] = {}
+        wanted = sorted({int(uid) for uid in uids if int(uid) > 0})
+        for start in range(0, len(wanted), 100):
+            chunk = wanted[start : start + 100]
+            with _literal_budget(self.conn, 8 * 1024 * 1024):
+                status, data = self.conn.uid(
+                    "fetch", ",".join(str(uid) for uid in chunk), "(UID BODYSTRUCTURE)"
+                )
+            if status != "OK" or not data:
+                continue
+            messages: list[bytes] = []
+            for entry in data:
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    head, literal = entry
+                    if not isinstance(head, bytes) or not isinstance(literal, bytes):
+                        continue
+                    piece = head + b"\r\n" + literal
+                elif isinstance(entry, bytes):
+                    piece = entry
+                else:
+                    continue
+                # 新的 FETCH 响应以「序号 (」开头；literal 之后的续行以空格或括号开头
+                if re.match(rb"\d+\s+\(", piece) or not messages:
+                    messages.append(piece)
+                else:
+                    messages[-1] += b" " + piece
+            for raw in messages:
+                try:
+                    uid_match = re.search(rb"\bUID\s+(\d+)\b", raw, flags=re.I)
+                    marker = re.search(rb"\bBODYSTRUCTURE\s+", raw, flags=re.I)
+                    if uid_match is None or marker is None:
+                        continue
+                    structure, _ = _parse_structure_value(raw, marker.end())
+                    flags[int(uid_match.group(1))] = any(
+                        part["is_attachment"] for part in _structure_parts(structure)
+                    )
+                except ValueError:
+                    continue
+        return flags
+
+    def apply_attachment_flags(self, mails: list[ParsedMail]) -> None:
+        """仅取邮件头时补上准确的附件标记（失败时保持原值，不影响同步）。"""
+        if not mails:
+            return
+        try:
+            flags = self.fetch_attachment_flags([mail.uid for mail in mails])
+        except Exception:
+            return
+        for mail in mails:
+            if mail.uid in flags:
+                mail.has_attachments = flags[mail.uid]
 
     def iter_section(self, uid: int, part_id: str, encoded_size: int):
         if not _SECTION_PATTERN.fullmatch(str(part_id)):
@@ -817,6 +904,7 @@ def query_since(
                 results.append(mailbox.fetch_uid(uid, headers_only=True))
             except Exception:
                 continue
+        mailbox.apply_attachment_flags(results)
         return results
 
 
@@ -906,6 +994,7 @@ def sync_headers(
                 headers.append(mailbox.fetch_uid(uid, headers_only=True))
             except Exception:
                 continue
+        mailbox.apply_attachment_flags(headers)
         remote_uids = set(mailbox.search_uids("ALL")) if reconcile_all else None
         return HeaderSyncResult(
             uidvalidity=current_uidvalidity,

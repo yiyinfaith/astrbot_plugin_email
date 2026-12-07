@@ -1,4 +1,4 @@
-import { CustomSelect } from "./custom-select.js?v=1.0.0";
+import { CustomSelect } from "./custom-select.js?v=1.0.1";
 
 const state = {
   bridge: null,
@@ -28,29 +28,29 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 
 const elements = {
-  sidebar: $("#sidebar"),
-  navToggle: $("#nav-toggle"),
-  navClose: $("#nav-close"),
-  navScrim: $("#mobile-nav-scrim"),
   composeButton: $("#compose-button"),
   draftsBadge: $("#drafts-badge"),
-  accountList: $("#account-list"),
+  accountSelect: $("#account-select"),
   folderList: $("#folder-list"),
   refreshFolders: $("#refresh-folders-button"),
   newFolder: $("#new-folder-button"),
-  bridgeUser: $("#bridge-user"),
+  pageEyebrow: $("#page-eyebrow"),
   pageTitle: $("#page-title"),
   pageSubtitle: $("#page-subtitle"),
-  mobileAccount: $("#mobile-account"),
   mobileFolder: $("#mobile-folder"),
   runtimeState: $("#runtime-state"),
   syncButton: $("#sync-button"),
-  accountHealth: $("#account-health"),
-  attachmentCacheStatus: $("#attachment-cache-status"),
+  metricAccount: $("#metric-account"),
+  metricAccountDetail: $("#metric-account-detail"),
+  metricIndex: $("#metric-index"),
+  metricIndexDetail: $("#metric-index-detail"),
+  metricCache: $("#metric-cache"),
+  metricCacheDetail: $("#metric-cache-detail"),
   mailSearch: $("#mail-search"),
   mailSince: $("#mail-since"),
   searchButton: $("#search-button"),
   syncWarning: $("#sync-warning"),
+  messageCount: $("#message-count"),
   messageList: $("#message-list"),
   loadMore: $("#load-more-button"),
   messageDetail: $("#message-detail"),
@@ -86,7 +86,7 @@ const elements = {
 };
 
 const selects = {
-  mobileAccount: null,
+  account: null,
   mobileFolder: null,
   draftStatusFilter: null,
   draftAccount: null,
@@ -205,7 +205,7 @@ function confirmAction(title, message, confirmLabel = "确认", { destructive = 
   $("#modal-title").textContent = title;
   $("#modal-message").textContent = message;
   confirm.textContent = confirmLabel;
-  confirm.className = `button ${destructive ? "danger solid" : "primary"}`;
+  confirm.className = `btn ${destructive ? "danger" : "primary"}`;
   return new Promise((resolve) => {
     let cleanup = () => {};
     const finish = (value) => {
@@ -232,25 +232,23 @@ function setSelectedMessage(uid) {
 function returnToMessageList() {
   setSelectedMessage(null);
   renderMessageList();
-  elements.messageDetail.className = "card detail-panel empty-state";
+  elements.messageDetail.className = "panel detail-panel empty-state";
   const icon = document.createElement("div");
   icon.className = "empty-icon";
   icon.setAttribute("aria-hidden", "true");
   icon.textContent = "✉";
-  const h2 = document.createElement("h2");
-  h2.textContent = "选择一封邮件";
+  const heading = document.createElement("h3");
+  heading.textContent = "选择一封邮件";
   const p = document.createElement("p");
-  p.textContent = "点击左侧列表阅读正文，支持回复、转发、下载附件与文件夹整理。";
-  elements.messageDetail.replaceChildren(icon, h2, p);
+  p.textContent = "点击列表阅读正文，支持回复、转发、下载附件与文件夹整理。";
+  elements.messageDetail.replaceChildren(icon, heading, p);
 }
 
-function setMobileNavigation(open) {
-  const isOpen = Boolean(open);
-  document.body.classList.toggle("nav-open", isOpen);
-  elements.navToggle.setAttribute("aria-expanded", String(isOpen));
-  elements.sidebar.setAttribute("aria-hidden", String(!isOpen && window.innerWidth <= 960));
-  elements.navScrim.classList.toggle("hidden", !isOpen);
-  if (isOpen) requestAnimationFrame(() => elements.navClose.focus());
+function statusDot(account) {
+  const dot = document.createElement("span");
+  const ok = account.runtime_status?.ok;
+  dot.className = `status-dot${ok === false ? " off" : ok === undefined || ok === null ? " idle" : ""}`;
+  return dot;
 }
 
 function applyTheme(context = {}) {
@@ -271,36 +269,40 @@ function applyContext(context = {}) {
   if (state.bridge?.t) {
     document.title = state.bridge.t("views.mailbox.title", "邮件中心");
   }
-  if (state.context?.username) {
-    elements.bridgeUser.textContent = state.context.username;
-  }
 }
 
-function renderAccountHealth() {
+function renderMetrics() {
   const account = currentAccount();
   if (!account) {
-    elements.accountHealth.textContent = "尚未配置可用邮箱账户，请前往插件配置页添加。";
-    return;
+    elements.metricAccount.textContent = "未配置";
+    elements.metricAccountDetail.textContent = "请前往插件配置页添加邮箱账户";
+    elements.metricIndex.textContent = "0";
+    elements.metricIndexDetail.textContent = "—";
+  } else {
+    const status = account.runtime_status || {};
+    const parts = [];
+    if (status.last_success_at) {
+      parts.push(`最近同步 ${new Date(status.last_success_at * 1000).toLocaleTimeString()}`);
+    }
+    if (status.consecutive_failures) {
+      parts.push(`连续失败 ${status.consecutive_failures} 次`);
+    }
+    if (status.next_retry_at > Date.now() / 1000) {
+      parts.push(`下次重试 ${new Date(status.next_retry_at * 1000).toLocaleTimeString()}`);
+    }
+    elements.metricAccount.textContent = account.name;
+    elements.metricAccount.title = account.email || account.account_id;
+    elements.metricAccountDetail.textContent = parts.join(" · ") || account.email || account.account_id;
+    const index = account.index || {};
+    elements.metricIndex.textContent = String(index.active || 0);
+    elements.metricIndexDetail.textContent = `${index.history_complete ? "历史已完整" : "历史回填中"} · 正文缓存 ${index.cached_bodies || 0} 封`;
   }
-  const status = account.runtime_status || {};
-  const parts = [`当前账户：${account.name}`];
-  if (status.last_success_at) {
-    parts.push(`最近同步 ${new Date(status.last_success_at * 1000).toLocaleTimeString()}`);
-  }
-  if (status.consecutive_failures) {
-    parts.push(`连续失败 ${status.consecutive_failures} 次`);
-  }
-  if (status.next_retry_at > Date.now() / 1000) {
-    parts.push(`下次重试 ${new Date(status.next_retry_at * 1000).toLocaleTimeString()}`);
-  }
-  if (account.index) {
-    parts.push(
-      account.index.history_complete
-        ? `已索引 ${account.index.active || 0} 封（历史完整）`
-        : `已索引 ${account.index.active || 0} 封（历史回填中）`
-    );
-  }
-  elements.accountHealth.textContent = parts.join(" · ");
+
+  const cache = state.attachmentCache;
+  elements.metricCache.textContent = cache ? formatBytes(cache.total_bytes) : "不可用";
+  elements.metricCacheDetail.textContent = cache
+    ? `上限 ${formatBytes(cache.max_total_bytes)} · 保留 ${cache.retention_days} 天`
+    : "本地索引未启用";
 }
 
 async function loadOverview() {
@@ -322,58 +324,34 @@ async function loadOverview() {
   elements.runtimeState.textContent = enabled
     ? `${state.accounts.length} 个账户 · 索引就绪`
     : "本地索引不可用";
-  elements.runtimeState.className = `status-chip ${enabled ? "ok" : "error"}`;
-
-  const cache = state.attachmentCache;
-  elements.attachmentCacheStatus.textContent = cache
-    ? `附件缓存 ${formatBytes(cache.total_bytes)} / ${formatBytes(cache.max_total_bytes)} · 保留 ${cache.retention_days} 天`
-    : "";
+  elements.runtimeState.className = `connection ${enabled ? "online" : "offline"}`;
+  renderMetrics();
 }
 
 function renderAccounts() {
-  elements.accountList.replaceChildren();
-  elements.mobileAccount.replaceChildren();
-  if (!state.accounts.length) {
-    elements.accountList.append(emptyNode("暂无已启用账户"));
-    selects.mobileAccount?.sync();
-    renderAccountHealth();
-    return;
-  }
+  elements.accountSelect.replaceChildren();
   for (const account of state.accounts) {
-    if (account.query_enabled) {
-      const option = document.createElement("option");
-      option.value = account.account_id;
-      option.textContent = account.name;
-      elements.mobileAccount.append(option);
-    }
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `sidebar-item${account.account_id === state.accountId ? " active" : ""}`;
-    const name = document.createElement("strong");
-    const dot = document.createElement("span");
-    const ok = account.runtime_status?.ok;
-    dot.className = `status-dot${ok === false ? " off" : ok === undefined || ok === null ? " idle" : ""}`;
-    name.append(dot, document.createTextNode(account.name));
-    const meta = document.createElement("small");
-    meta.textContent = `${account.account_id} · ${account.index?.active || 0} 封`;
-    button.append(name, meta);
-    button.disabled = !account.query_enabled;
-    if (!account.query_enabled) button.title = "该账户的查询功能已关闭";
-    button.onclick = async () => {
-      state.accountId = account.account_id;
-      state.folder = "";
-      setSelectedMessage(null);
-      setMobileNavigation(false);
-      renderAccounts();
-      await loadFolders();
-      if (state.activeTab !== "mailbox") await switchTab("mailbox");
-      await loadMessages(true);
-    };
-    elements.accountList.append(button);
+    const option = document.createElement("option");
+    option.value = account.account_id;
+    option.textContent = account.query_enabled
+      ? `${account.name} · ${account.index?.active || 0} 封`
+      : `${account.name}（查询已关闭）`;
+    option.disabled = !account.query_enabled;
+    elements.accountSelect.append(option);
   }
-  elements.mobileAccount.value = state.accountId;
-  selects.mobileAccount?.sync();
-  renderAccountHealth();
+  elements.accountSelect.value = state.accountId;
+  selects.account?.sync();
+  renderMetrics();
+}
+
+async function selectAccount(accountId) {
+  state.accountId = accountId;
+  state.folder = "";
+  setSelectedMessage(null);
+  renderAccounts();
+  if (state.activeTab !== "mailbox") await switchTab("mailbox");
+  await loadFolders();
+  await loadMessages(true);
 }
 
 async function loadFolders(refresh = false) {
@@ -414,16 +392,17 @@ function renderFolders() {
 
     const button = document.createElement("button");
     button.type = "button";
-    button.className = `sidebar-item${folder.name === state.folder ? " active" : ""}`;
-    const name = document.createElement("strong");
+    button.className = `folder-row${folder.name === state.folder ? " active" : ""}`;
+    button.title = folder.name;
+    const name = document.createElement("span");
     name.textContent = folder.display_name || folder.name;
-    const meta = document.createElement("small");
-    meta.textContent = `${folder.name} · ${folder.stats?.active || 0} 封`;
-    button.append(name, meta);
+    const count = document.createElement("span");
+    count.className = "folder-count";
+    count.textContent = String(folder.stats?.active || 0);
+    button.append(name, count);
     button.onclick = async () => {
       state.folder = folder.name;
       setSelectedMessage(null);
-      setMobileNavigation(false);
       renderFolders();
       if (state.activeTab !== "mailbox") await switchTab("mailbox");
       await loadMessages(true);
@@ -458,12 +437,14 @@ function renderDraftAccountOptions() {
 
 async function loadMessages(reset = true) {
   if (!state.accountId) {
+    elements.messageCount.textContent = "—";
     elements.messageList.replaceChildren(emptyNode("没有可查询的邮箱账户。"));
     return;
   }
   if (reset) {
     state.messages = [];
     state.nextCursor = "";
+    elements.messageCount.textContent = "正在读取…";
     elements.messageList.replaceChildren(emptyNode("正在读取本地索引…", "loading"));
   }
   try {
@@ -487,12 +468,15 @@ async function loadMessages(reset = true) {
     elements.syncWarning.classList.toggle("hidden", !data.sync_warning);
     renderMessageList();
   } catch (error) {
+    elements.messageCount.textContent = "读取失败";
     elements.messageList.replaceChildren(emptyNode(error.message));
     showSnackbar(error.message, "error");
   }
 }
 
 function renderMessageList() {
+  const folder = state.folders.find((item) => item.name === state.folder);
+  elements.messageCount.textContent = `${folder?.display_name || state.folder || "邮件"} · 已加载 ${state.messages.length} 封${state.hasMore ? "，还有更早邮件" : ""}`;
   elements.messageList.replaceChildren();
   if (!state.messages.length) {
     elements.messageList.append(emptyNode("当前条件下没有邮件。"));
@@ -553,7 +537,7 @@ async function openMessage(uid) {
   const folder = state.folder;
   setSelectedMessage(uid);
   renderMessageList();
-  elements.messageDetail.className = "card detail-panel";
+  elements.messageDetail.className = "panel detail-panel";
 
   const indexed = state.messages.find((item) => item.uid === uid);
   if (indexed?.body_cached) {
@@ -642,7 +626,7 @@ function renderMessageDetail(message) {
   elements.messageDetail.replaceChildren();
 
   const back = document.createElement("button");
-  back.className = "button secondary compact detail-back-button";
+  back.className = "row-action detail-back-button";
   back.type = "button";
   back.textContent = "← 返回列表";
   back.onclick = returnToMessageList;
@@ -675,21 +659,21 @@ function renderMessageDetail(message) {
   const canSend = Boolean(currentAccount()?.send_enabled);
   const reply = document.createElement("button");
   reply.type = "button";
-  reply.className = "button primary compact";
+  reply.className = "btn primary small";
   reply.textContent = "回复邮件";
   reply.disabled = !canSend;
   reply.onclick = () => startReply(message);
 
   const forward = document.createElement("button");
   forward.type = "button";
-  forward.className = "button secondary compact";
+  forward.className = "row-action";
   forward.textContent = "转发邮件";
   forward.disabled = !canSend;
   forward.onclick = () => startForward(message);
 
   const refreshBtn = document.createElement("button");
   refreshBtn.type = "button";
-  refreshBtn.className = "button secondary compact";
+  refreshBtn.className = "row-action";
   refreshBtn.textContent = "重新读取云端";
   refreshBtn.onclick = async () => {
     setBusy(refreshBtn, true, "读取中…");
@@ -739,13 +723,13 @@ function renderMessageDetail(message) {
     }
     const copy = document.createElement("button");
     copy.type = "button";
-    copy.className = "button secondary compact";
+    copy.className = "row-action";
     copy.textContent = "复制到文件夹";
     copy.onclick = () => transferCurrentMessage(message, target.value, false, copy);
 
     const move = document.createElement("button");
     move.type = "button";
-    move.className = "button secondary compact";
+    move.className = "row-action";
     move.textContent = "移动到文件夹";
     move.onclick = () => transferCurrentMessage(message, target.value, true, move);
 
@@ -861,7 +845,7 @@ async function loadMessageAttachments(message, container) {
 
       const download = document.createElement("button");
       download.type = "button";
-      download.className = "button secondary compact";
+      download.className = "row-action";
       download.textContent = "下载";
       download.onclick = () =>
         downloadAttachment(
@@ -875,7 +859,7 @@ async function loadMessageAttachments(message, container) {
       if (canSend) {
         const attachBtn = document.createElement("button");
         attachBtn.type = "button";
-        attachBtn.className = "button ghost compact";
+        attachBtn.className = "row-action";
         attachBtn.textContent = "转存到草稿";
         attachBtn.onclick = () => stageAttachmentToDraft(message, item, attachBtn);
         actions.append(attachBtn);
@@ -888,7 +872,7 @@ async function loadMessageAttachments(message, container) {
     if (!container.isConnected) return;
     const retry = document.createElement("button");
     retry.type = "button";
-    retry.className = "button secondary compact";
+    retry.className = "row-action";
     retry.textContent = "重试读取附件";
     retry.onclick = () => loadMessageAttachments(message, container);
     container.replaceChildren(emptyNode(error.message), retry);
@@ -949,21 +933,23 @@ async function syncCurrent() {
 
 async function switchTab(tab) {
   state.activeTab = tab;
-  setMobileNavigation(false);
   if (tab !== "mailbox") setSelectedMessage(null);
-  document.querySelectorAll(".nav-button").forEach((button) => {
-    button.classList.toggle("active", button.dataset.tab === tab);
+  document.querySelectorAll(".page-tabs button[data-tab]").forEach((button) => {
+    const active = button.dataset.tab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-current", active ? "page" : "false");
   });
   $("#mailbox-view").classList.toggle("active", tab === "mailbox");
   $("#drafts-view").classList.toggle("active", tab === "drafts");
   $("#accounts-view").classList.toggle("active", tab === "accounts");
 
   const titles = {
-    mailbox: ["收件箱", "从本地索引快速浏览，打开正文时实时校验云端状态。"],
-    drafts: ["写信与草稿", "撰写新邮件、回复或转发，审核并发送 Agent 起草的邮件。"],
-    accounts: ["账户概览", "查看多邮箱运行状态、索引进度、附件配额，并测试 IMAP / SMTP 连接。"],
+    mailbox: ["INBOX", "收件箱", "从本地索引快速浏览，打开正文时实时校验云端状态。"],
+    drafts: ["COMPOSE", "写信与草稿", "撰写新邮件、回复或转发，审核并发送 Agent 起草的邮件。"],
+    accounts: ["ACCOUNTS", "账户概览", "查看多邮箱运行状态、索引进度、附件配额，并测试 IMAP / SMTP 连接。"],
   };
-  const [title, subtitle] = titles[tab] || titles.mailbox;
+  const [eyebrow, title, subtitle] = titles[tab] || titles.mailbox;
+  elements.pageEyebrow.textContent = eyebrow;
   elements.pageTitle.textContent = title;
   elements.pageSubtitle.textContent = subtitle;
   elements.syncButton.classList.toggle("hidden", tab !== "mailbox");
@@ -1010,7 +996,7 @@ function renderDraftList() {
     const subject = document.createElement("strong");
     subject.textContent = draft.subject || "(无主题)";
     const status = document.createElement("span");
-    status.className = `status-chip ${draft.status}`;
+    status.className = `badge ${draft.status}`;
     status.textContent = `${draft.source === "bot" ? "Agent · " : ""}${draftStatusLabel(draft.status)}`;
     row.append(subject, status);
 
@@ -1110,7 +1096,7 @@ function renderDraftStatus() {
   elements.draftSourceBadge.classList.toggle("hidden", !state.draft);
   if (state.draft) {
     elements.draftSourceBadge.textContent = isBot ? "Agent 起草" : "手动撰写";
-    elements.draftSourceBadge.className = `status-chip ${isBot ? "warn" : "neutral"}`;
+    elements.draftSourceBadge.className = `badge${isBot ? " warn" : ""}`;
   }
 
   elements.draftStatus.textContent = state.draftDirty
@@ -1118,7 +1104,7 @@ function renderDraftStatus() {
     : state.draft
       ? draftStatusLabel(status)
       : "未保存";
-  elements.draftStatus.className = `status-chip ${state.draftDirty ? "neutral" : status}`;
+  elements.draftStatus.className = `badge ${state.draftDirty ? "" : status}`;
 
   elements.botReviewBanner.classList.toggle("hidden", !(isBot && !immutable && status !== "approved"));
   elements.draftErrorBanner.textContent = state.draft?.last_error || "";
@@ -1176,7 +1162,7 @@ function renderDraftAttachments() {
 
     const download = document.createElement("button");
     download.type = "button";
-    download.className = "button secondary compact";
+    download.className = "row-action";
     download.textContent = "下载";
     download.disabled = Boolean(item.missing);
     download.onclick = () =>
@@ -1189,7 +1175,7 @@ function renderDraftAttachments() {
 
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "button danger ghost compact";
+    remove.className = "text-danger";
     remove.textContent = "移除";
     remove.dataset.removeAttachment = item.attachment_id;
     remove.onclick = () => {
@@ -1487,22 +1473,20 @@ function renderAccountsOverview() {
 
   for (const account of state.accounts) {
     const card = document.createElement("article");
-    card.className = "card account-card";
+    card.className = "panel account-card";
 
     const head = document.createElement("div");
     head.className = "account-card-head";
     const info = document.createElement("div");
     const title = document.createElement("h3");
-    const dot = document.createElement("span");
     const ok = account.runtime_status?.ok;
-    dot.className = `status-dot${ok === false ? " off" : ok === undefined || ok === null ? " idle" : ""}`;
-    title.append(dot, document.createTextNode(account.name));
+    title.append(statusDot(account), document.createTextNode(account.name));
     const sub = document.createElement("small");
     sub.textContent = `${account.email || "未填邮箱地址"} · ID: ${account.account_id}`;
     info.append(title, sub);
 
     const statePill = document.createElement("span");
-    statePill.className = `status-chip ${ok === true ? "ok" : ok === false ? "error" : "neutral"}`;
+    statePill.className = `badge${ok === true ? " ok" : ok === false ? " error" : ""}`;
     statePill.textContent = ok === true ? "在线正常" : ok === false ? "存在异常" : "待检查";
     head.append(info, statePill);
 
@@ -1546,21 +1530,14 @@ function renderAccountsOverview() {
 
     const openBtn = document.createElement("button");
     openBtn.type = "button";
-    openBtn.className = "button primary compact";
+    openBtn.className = "btn primary small";
     openBtn.textContent = "进入收件箱";
     openBtn.disabled = !account.query_enabled;
-    openBtn.onclick = async () => {
-      state.accountId = account.account_id;
-      state.folder = "";
-      renderAccounts();
-      await switchTab("mailbox");
-      await loadFolders();
-      await loadMessages(true);
-    };
+    openBtn.onclick = () => selectAccount(account.account_id);
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
-    testBtn.className = "button secondary compact";
+    testBtn.className = "row-action";
     testBtn.textContent = "测试连接";
     testBtn.onclick = async () => {
       setBusy(testBtn, true, "测试中…");
@@ -1583,7 +1560,7 @@ function renderAccountsOverview() {
 
     const syncBtn = document.createElement("button");
     syncBtn.type = "button";
-    syncBtn.className = "button secondary compact";
+    syncBtn.className = "row-action";
     syncBtn.textContent = "立即同步";
     syncBtn.disabled = !account.query_enabled;
     syncBtn.onclick = async () => {
@@ -1646,13 +1623,12 @@ async function createFolderFromUi() {
 /* ---------- 事件绑定与启动 ---------- */
 
 function bindEvents() {
-  selects.mobileAccount = new CustomSelect(elements.mobileAccount, { placeholder: "选择账户" });
-  selects.mobileFolder = new CustomSelect(elements.mobileFolder, { placeholder: "选择文件夹", alignRight: true });
+  selects.account = new CustomSelect(elements.accountSelect, { placeholder: "暂无邮箱账户", alignRight: true });
+  selects.mobileFolder = new CustomSelect(elements.mobileFolder, { placeholder: "选择文件夹" });
   selects.draftStatusFilter = new CustomSelect(elements.draftStatusFilter, { placeholder: "全部状态" });
   selects.draftAccount = new CustomSelect(elements.draftAccount, { placeholder: "选择发件账户" });
 
-  setMobileNavigation(false);
-  document.querySelectorAll(".nav-button").forEach((button) => {
+  document.querySelectorAll(".page-tabs button[data-tab]").forEach((button) => {
     button.addEventListener("click", () => switchTab(button.dataset.tab));
   });
 
@@ -1661,22 +1637,10 @@ function bindEvents() {
     await newDraft({ account_id: state.accountId });
   });
 
-  elements.navToggle.addEventListener("click", () => setMobileNavigation(true));
-  elements.navClose.addEventListener("click", () => setMobileNavigation(false));
-  elements.navScrim.addEventListener("click", () => setMobileNavigation(false));
-  window.addEventListener("resize", () => {
-    if (window.innerWidth > 960) setMobileNavigation(false);
-  });
-
   elements.syncButton.addEventListener("click", syncCurrent);
 
-  elements.mobileAccount.addEventListener("change", async () => {
-    state.accountId = elements.mobileAccount.value;
-    state.folder = "";
-    setSelectedMessage(null);
-    renderAccounts();
-    await loadFolders();
-    await loadMessages(true);
+  elements.accountSelect.addEventListener("change", () => {
+    void selectAccount(elements.accountSelect.value);
   });
 
   elements.mobileFolder.addEventListener("change", async () => {
@@ -1695,10 +1659,7 @@ function bindEvents() {
     }
   });
 
-  elements.newFolder.addEventListener("click", () => {
-    setMobileNavigation(false);
-    createFolderFromUi();
-  });
+  elements.newFolder.addEventListener("click", () => createFolderFromUi());
 
   elements.searchButton.addEventListener("click", () => loadMessages(true));
   elements.mailSearch.addEventListener("keydown", (event) => {
@@ -1783,7 +1744,7 @@ async function start() {
     await newDraft({ account_id: state.accountId }, true);
   } catch (error) {
     elements.runtimeState.textContent = "页面初始化失败";
-    elements.runtimeState.className = "status-chip error";
+    elements.runtimeState.className = "connection offline";
     showSnackbar(error.message, "error");
   }
 }

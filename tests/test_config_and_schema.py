@@ -118,11 +118,12 @@ def test_webui_assets_versioning_bindings_and_cleanliness():
     assert f"./app.js?v={ASSET_VERSION}" in html
     assert f"./custom-select.js?v={ASSET_VERSION}" in app_js
 
-    # 使用 AstrBot v4.30 面板规范关键配色与圆角
-    assert "#f2f2f7" in css
+    # 与作者其他插件面板（AIGen 管理中心等）一致的配色与圆角令牌
+    assert "#f5f7fa" in css
     assert "#1a1a1a" in css
     assert "#3c96ca" in css
-    assert "12px" in css and "16px" in css and "20px" in css and "28px" in css
+    assert "--radius: 8px" in css
+    assert 'html[data-theme="dark"]' in css
 
     # 确认没有总结与翻译残留，也没有冗余第三方前端脚本
     for forbidden in ("markdown-it", "dompurify", "summarize", "translate", "总结邮件", "翻译邮件", "processing-modal"):

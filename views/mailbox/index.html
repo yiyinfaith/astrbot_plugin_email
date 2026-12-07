@@ -15,281 +15,277 @@
         document.documentElement.dataset.theme = theme;
       })();
     </script>
-    <link rel="stylesheet" href="./style.css?v=1.0.0" />
+    <link rel="stylesheet" href="./style.css?v=1.0.1" />
   </head>
   <body>
-    <div id="mobile-nav-scrim" class="mobile-nav-scrim hidden" aria-hidden="true"></div>
-    <div class="app-shell">
-      <aside id="sidebar" class="sidebar" aria-label="邮件中心导航栏">
-        <div class="sidebar-mobile-head">
-          <strong>邮件中心</strong>
-          <button id="nav-close" class="icon-button" type="button" aria-label="关闭导航">×</button>
-        </div>
+    <div class="workspace">
+      <header class="masthead">
         <div class="brand">
           <div class="brand-orb" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="4" width="20" height="16" rx="3" />
               <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
             </svg>
           </div>
-          <div class="brand-copy">
-            <strong>邮件中心</strong>
-            <small>Agent Mail</small>
+          <div>
+            <p class="eyebrow">AGENT MAIL · MAILBOX</p>
+            <h1>邮件中心</h1>
           </div>
         </div>
+        <div class="header-actions">
+          <span id="runtime-state" class="connection">正在连接</span>
+          <div class="account-picker">
+            <select id="account-select" class="native-select" aria-label="选择邮箱账户"></select>
+          </div>
+          <button id="sync-button" class="btn tonal" type="button">同步云端</button>
+          <button id="compose-button" class="btn primary" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>写新邮件</span>
+          </button>
+        </div>
+      </header>
 
-        <button id="compose-button" class="button primary compose-trigger" type="button">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 20h9" />
-            <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+      <section class="metrics" aria-label="邮箱与缓存状态">
+        <div class="metric">
+          <span>当前账户</span>
+          <strong id="metric-account">—</strong>
+          <small id="metric-account-detail">正在读取账户状态…</small>
+        </div>
+        <div class="metric">
+          <span>本地索引</span>
+          <strong><span id="metric-index">0</span> <em>封</em></strong>
+          <small id="metric-index-detail">—</small>
+        </div>
+        <div class="metric">
+          <span>附件缓存</span>
+          <strong id="metric-cache">—</strong>
+          <small id="metric-cache-detail">—</small>
+        </div>
+      </section>
+
+      <nav class="page-tabs" aria-label="主视图切换">
+        <button class="active" type="button" data-tab="mailbox">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+            <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
           </svg>
-          <span>写新邮件</span>
+          <span>收件箱</span>
         </button>
+        <button type="button" data-tab="drafts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
+          <span>写信与草稿</span>
+          <span id="drafts-badge" class="tab-badge hidden">0</span>
+        </button>
+        <button type="button" data-tab="accounts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <line x1="8" y1="21" x2="16" y2="21" />
+            <line x1="12" y1="17" x2="12" y2="21" />
+          </svg>
+          <span>账户概览</span>
+        </button>
+      </nav>
 
-        <nav class="primary-nav" aria-label="主视图切换">
-          <button class="nav-button active" type="button" data-tab="mailbox">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
-              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-            </svg>
-            <span>收件箱</span>
-          </button>
-          <button class="nav-button" type="button" data-tab="drafts">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-            <span>写信与草稿</span>
-            <span id="drafts-badge" class="nav-badge hidden">0</span>
-          </button>
-          <button class="nav-button" type="button" data-tab="accounts">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <rect x="2" y="3" width="20" height="14" rx="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-            <span>账户概览</span>
-          </button>
-        </nav>
-
-        <div class="sidebar-section">
-          <div class="sidebar-label">
-            <span>邮箱账户</span>
-          </div>
-          <div id="account-list" class="sidebar-list"></div>
+      <div class="section-heading">
+        <div>
+          <p id="page-eyebrow" class="eyebrow">INBOX</p>
+          <h2 id="page-title">收件箱</h2>
+          <p id="page-subtitle">从本地索引快速浏览，打开正文时实时校验云端状态。</p>
         </div>
+      </div>
 
-        <div class="sidebar-section">
-          <div class="sidebar-label">
-            <span>文件夹</span>
-            <div class="sidebar-label-actions">
-              <button id="refresh-folders-button" class="icon-button small" type="button" title="刷新文件夹列表" aria-label="刷新文件夹列表">↻</button>
-              <button id="new-folder-button" class="icon-button small" type="button" title="新建文件夹" aria-label="新建文件夹">＋</button>
+      <!-- 视图 1：收件箱 -->
+      <section id="mailbox-view" class="view active">
+        <div class="mail-layout">
+          <aside class="panel folder-panel" aria-label="文件夹">
+            <div class="panel-title">
+              <h3>文件夹</h3>
+              <div class="panel-title-actions">
+                <button id="refresh-folders-button" class="icon-button" type="button" title="刷新文件夹列表" aria-label="刷新文件夹列表">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <polyline points="21 3 21 9 15 9" />
+                  </svg>
+                </button>
+                <button id="new-folder-button" class="icon-button" type="button" title="新建文件夹" aria-label="新建文件夹">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </button>
+              </div>
             </div>
-          </div>
-          <div id="folder-list" class="sidebar-list folder-list"></div>
-        </div>
-
-        <div class="sidebar-foot">
-          <span id="bridge-user">AstrBot WebUI</span>
-          <small>邮箱密码与授权码不会发送到浏览器</small>
-        </div>
-      </aside>
-
-      <main class="workspace">
-        <header class="topbar">
-          <div class="topbar-title">
-            <button id="nav-toggle" class="icon-button nav-toggle" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar">☰</button>
-            <div class="topbar-heading">
-              <h1 id="page-title">收件箱</h1>
-              <p id="page-subtitle">从本地索引快速浏览，打开正文时实时校验云端状态。</p>
-            </div>
-          </div>
-          <div class="top-actions">
-            <div class="mobile-selectors">
-              <select id="mobile-account" class="native-select" aria-label="选择邮箱账户"></select>
+            <div id="folder-list" class="folder-list"></div>
+            <div class="mobile-folder-picker">
               <select id="mobile-folder" class="native-select" aria-label="选择邮件文件夹"></select>
             </div>
-            <span id="runtime-state" class="status-chip">正在连接</span>
-            <button id="sync-button" class="button secondary" type="button">同步云端</button>
-          </div>
-        </header>
+          </aside>
 
-        <div class="workspace-health" aria-label="邮箱与缓存状态">
-          <span id="account-health">正在读取账户状态…</span>
-          <span id="attachment-cache-status"></span>
+          <section class="panel mail-list-panel">
+            <div class="toolbar">
+              <label class="search-field">
+                <span aria-hidden="true">⌕</span>
+                <input id="mail-search" type="search" placeholder="搜索主题或发件人" aria-label="搜索主题或发件人" />
+              </label>
+              <input id="mail-since" class="date-input" type="date" title="开始日期" aria-label="开始日期" />
+              <button id="search-button" class="row-action" type="button">查询</button>
+            </div>
+            <div id="sync-warning" class="notice warning hidden"></div>
+            <p id="message-count" class="list-label">—</p>
+            <div id="message-list" class="message-list" aria-live="polite"></div>
+            <div class="list-footer">
+              <button id="load-more-button" class="row-action hidden" type="button">加载更早邮件</button>
+            </div>
+          </section>
+
+          <article id="message-detail" class="panel detail-panel empty-state">
+            <div class="empty-icon" aria-hidden="true">✉</div>
+            <h3>选择一封邮件</h3>
+            <p>点击列表阅读正文，支持回复、转发、下载附件与文件夹整理。</p>
+          </article>
         </div>
+      </section>
 
-        <!-- 视图 1：收件箱 -->
-        <section id="mailbox-view" class="view active">
-          <div class="mail-layout">
-            <section class="card mail-list-panel">
-              <div class="toolbar">
-                <label class="search-field">
-                  <span aria-hidden="true">⌕</span>
-                  <input id="mail-search" type="search" placeholder="搜索主题或发件人" aria-label="搜索主题或发件人" />
-                </label>
-                <input id="mail-since" class="date-input" type="date" title="开始日期" aria-label="开始日期" />
-                <button id="search-button" class="button secondary compact" type="button">查询</button>
-              </div>
-              <div id="sync-warning" class="notice warning hidden"></div>
-              <div id="message-list" class="message-list" aria-live="polite"></div>
-              <div class="list-footer">
-                <button id="load-more-button" class="button ghost hidden" type="button">加载更早邮件</button>
-              </div>
-            </section>
+      <!-- 视图 2：写信与草稿 -->
+      <section id="drafts-view" class="view">
+        <div class="draft-layout">
+          <section class="panel draft-list-panel">
+            <div class="panel-title">
+              <h3>草稿箱</h3>
+              <button id="new-draft-button" class="row-action" type="button">新建</button>
+            </div>
+            <select id="draft-status-filter" class="native-select" aria-label="筛选草稿状态">
+              <option value="">全部状态</option>
+              <option value="pending_review">待审核（Agent）</option>
+              <option value="editing">编辑中</option>
+              <option value="approved">已审核</option>
+              <option value="sent">已发送</option>
+              <option value="failed">发送失败</option>
+              <option value="cancelled">已取消</option>
+            </select>
+            <div id="draft-list" class="draft-list"></div>
+          </section>
 
-            <article id="message-detail" class="card detail-panel empty-state">
-              <div class="empty-icon" aria-hidden="true">✉</div>
-              <h2>选择一封邮件</h2>
-              <p>点击左侧列表阅读正文，支持回复、转发、下载附件与文件夹整理。</p>
-            </article>
-          </div>
-        </section>
-
-        <!-- 视图 2：写信与草稿 -->
-        <section id="drafts-view" class="view">
-          <div class="draft-layout">
-            <section class="card draft-list-panel">
-              <div class="draft-list-head">
-                <div>
-                  <strong>草稿箱</strong>
-                  <small>管理手动草稿与 Agent 待审核草稿</small>
-                </div>
-                <button id="new-draft-button" class="button primary compact" type="button">新建</button>
-              </div>
-              <div class="draft-filter-row">
-                <select id="draft-status-filter" class="native-select" aria-label="筛选草稿状态">
-                  <option value="">全部状态</option>
-                  <option value="pending_review">待审核（Agent）</option>
-                  <option value="editing">编辑中</option>
-                  <option value="approved">已审核</option>
-                  <option value="sent">已发送</option>
-                  <option value="failed">发送失败</option>
-                  <option value="cancelled">已取消</option>
-                </select>
-              </div>
-              <div id="draft-list" class="draft-list"></div>
-            </section>
-
-            <section class="card composer">
-              <div class="composer-head">
-                <div class="composer-title-group">
-                  <h2 id="draft-heading">写新邮件</h2>
-                  <div class="composer-badges">
-                    <span id="draft-source-badge" class="status-chip neutral hidden">手动</span>
-                    <span id="draft-status" class="status-chip neutral">未保存</span>
-                  </div>
-                </div>
-                <div class="composer-actions">
-                  <button id="delete-draft-button" class="button danger ghost hidden" type="button">删除</button>
-                  <button id="save-draft-button" class="button secondary" type="button">保存草稿</button>
-                  <button id="approve-draft-button" class="button secondary hidden" type="button">审核通过</button>
-                  <button id="send-draft-button" class="button primary" type="button">发送邮件</button>
+          <section class="panel composer">
+            <div class="composer-head">
+              <div class="composer-title-group">
+                <h3 id="draft-heading">写新邮件</h3>
+                <div class="composer-badges">
+                  <span id="draft-source-badge" class="badge hidden">手动</span>
+                  <span id="draft-status" class="badge">未保存</span>
                 </div>
               </div>
-
-              <div id="bot-review-banner" class="notice info hidden">
-                该草稿由 Agent 起草。请仔细核对收件人、主题、正文与附件，点击“审核通过”后方可确认发送。
-              </div>
-              <div id="draft-error-banner" class="notice error hidden"></div>
-
-              <div class="composer-fields">
-                <label class="field">
-                  <span>发件账户</span>
-                  <select id="draft-account" class="native-select"></select>
-                </label>
-                <label class="field">
-                  <span>收件人</span>
-                  <input id="draft-to" type="text" placeholder="例如 recipient@example.com，多个地址用逗号分隔" />
-                </label>
-                <div class="field-row">
-                  <label class="field">
-                    <span>抄送 (CC)</span>
-                    <input id="draft-cc" type="text" placeholder="可选" />
-                  </label>
-                  <label class="field">
-                    <span>密送 (BCC)</span>
-                    <input id="draft-bcc" type="text" placeholder="可选" />
-                  </label>
-                </div>
-                <label class="field">
-                  <span>主题</span>
-                  <input id="draft-subject" type="text" maxlength="998" placeholder="请输入邮件主题" />
-                </label>
-                <label class="field body-field">
-                  <span>正文</span>
-                  <textarea id="draft-body" placeholder="输入纯文本邮件正文…"></textarea>
-                </label>
-
-                <section id="attachment-dropzone" class="attachment-section" aria-labelledby="draft-attachment-heading">
-                  <div class="attachment-heading">
-                    <div>
-                      <strong id="draft-attachment-heading">附件</strong>
-                      <small id="draft-attachment-total">未添加附件</small>
-                    </div>
-                    <button id="add-attachment-button" class="button secondary compact" type="button">添加文件或图片</button>
-                    <input id="draft-attachment-input" type="file" multiple hidden aria-label="选择附件文件或图片" />
-                  </div>
-                  <div id="draft-attachments" class="attachment-list"></div>
-                  <p id="attachment-progress" class="attachment-help" role="status" aria-live="polite">
-                    支持点击添加或直接拖拽文件到此区域；添加附件时会自动先保存草稿。
-                  </p>
-                </section>
-              </div>
-              <div class="composer-note">
-                正文以纯文本发送，图片作为普通附件发送。Agent 起草的邮件须先审核通过再发送，修改正文或附件后需重新审核。
-              </div>
-            </section>
-          </div>
-        </section>
-
-        <!-- 视图 3：账户概览 -->
-        <section id="accounts-view" class="view">
-          <div class="accounts-overview-head">
-            <div class="card storage-summary-card">
-              <div class="storage-summary-top">
-                <div>
-                  <h3>附件缓存配额</h3>
-                  <p id="accounts-cache-text">正在读取存储统计…</p>
-                </div>
-                <span id="accounts-mode-pill" class="status-chip neutral">模式加载中</span>
-              </div>
-              <div class="quota-bar" aria-hidden="true">
-                <div id="accounts-cache-bar" class="quota-bar-fill" style="width: 0%"></div>
+              <div class="composer-actions">
+                <button id="delete-draft-button" class="text-danger hidden" type="button">删除</button>
+                <button id="save-draft-button" class="row-action" type="button">保存草稿</button>
+                <button id="approve-draft-button" class="btn tonal hidden" type="button">审核通过</button>
+                <button id="send-draft-button" class="btn primary" type="button">发送邮件</button>
               </div>
             </div>
+
+            <div id="bot-review-banner" class="notice info hidden">
+              该草稿由 Agent 起草。请仔细核对收件人、主题、正文与附件，点击“审核通过”后方可确认发送。
+            </div>
+            <div id="draft-error-banner" class="notice error hidden"></div>
+
+            <div class="composer-fields">
+              <label class="field">
+                <span>发件账户</span>
+                <select id="draft-account" class="native-select"></select>
+              </label>
+              <label class="field">
+                <span>收件人</span>
+                <input id="draft-to" type="text" placeholder="例如 recipient@example.com，多个地址用逗号分隔" />
+              </label>
+              <div class="field-grid">
+                <label class="field">
+                  <span>抄送 (CC)</span>
+                  <input id="draft-cc" type="text" placeholder="可选" />
+                </label>
+                <label class="field">
+                  <span>密送 (BCC)</span>
+                  <input id="draft-bcc" type="text" placeholder="可选" />
+                </label>
+              </div>
+              <label class="field">
+                <span>主题</span>
+                <input id="draft-subject" type="text" maxlength="998" placeholder="请输入邮件主题" />
+              </label>
+              <label class="field body-field">
+                <span>正文</span>
+                <textarea id="draft-body" placeholder="输入纯文本邮件正文…"></textarea>
+              </label>
+
+              <section id="attachment-dropzone" class="attachment-section dropzone" aria-labelledby="draft-attachment-heading">
+                <div class="attachment-heading">
+                  <div>
+                    <strong id="draft-attachment-heading">附件</strong>
+                    <small id="draft-attachment-total">未添加附件</small>
+                  </div>
+                  <button id="add-attachment-button" class="row-action" type="button">添加文件或图片</button>
+                  <input id="draft-attachment-input" type="file" multiple hidden aria-label="选择附件文件或图片" />
+                </div>
+                <div id="draft-attachments" class="attachment-list"></div>
+                <p id="attachment-progress" class="muted" role="status" aria-live="polite">
+                  支持点击添加或直接拖拽文件到此区域；添加附件时会自动先保存草稿。
+                </p>
+              </section>
+            </div>
+            <p class="muted composer-note">
+              正文以纯文本发送，图片作为普通附件发送。Agent 起草的邮件须先审核通过再发送，修改正文或附件后需重新审核。
+            </p>
+          </section>
+        </div>
+      </section>
+
+      <!-- 视图 3：账户概览 -->
+      <section id="accounts-view" class="view">
+        <div class="panel storage-panel">
+          <div class="panel-title">
+            <div>
+              <h3>附件缓存配额</h3>
+              <p id="accounts-cache-text" class="muted">正在读取存储统计…</p>
+            </div>
+            <span id="accounts-mode-pill" class="badge">模式加载中</span>
           </div>
-          <div id="accounts-grid" class="accounts-grid"></div>
-        </section>
-      </main>
+          <div class="quota-bar" aria-hidden="true">
+            <div id="accounts-cache-bar" class="quota-bar-fill" style="width: 0%"></div>
+          </div>
+        </div>
+        <div id="accounts-grid" class="accounts-grid"></div>
+        <p class="muted security-note">邮箱密码、授权码与代理密码只保存在服务器，不会发送到浏览器。</p>
+      </section>
     </div>
 
     <!-- 确认弹窗 -->
     <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message">
-      <div class="modal-card">
-        <h2 id="modal-title">确认操作</h2>
+      <div class="panel modal-panel">
+        <h3 id="modal-title">确认操作</h3>
         <p id="modal-message"></p>
         <div class="modal-actions">
-          <button id="modal-cancel" class="button secondary" type="button">取消</button>
-          <button id="modal-confirm" class="button primary" type="button">确认</button>
+          <button id="modal-cancel" class="row-action" type="button">取消</button>
+          <button id="modal-confirm" class="btn primary" type="button">确认</button>
         </div>
       </div>
     </div>
 
     <!-- 新建文件夹弹窗 -->
     <div id="input-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="folder-modal-title">
-      <div class="modal-card">
-        <h2 id="folder-modal-title">新建 IMAP 文件夹</h2>
-        <label class="field modal-input-label">
+      <div class="panel modal-panel">
+        <h3 id="folder-modal-title">新建 IMAP 文件夹</h3>
+        <label class="field">
           <span>文件夹名称</span>
           <input id="folder-name-input" type="text" maxlength="512" placeholder="例如 Work 或 Projects/2026" />
         </label>
         <div class="modal-actions">
-          <button id="folder-modal-cancel" class="button secondary" type="button">取消</button>
-          <button id="folder-modal-confirm" class="button primary" type="button">创建</button>
+          <button id="folder-modal-cancel" class="row-action" type="button">取消</button>
+          <button id="folder-modal-confirm" class="btn primary" type="button">创建</button>
         </div>
       </div>
     </div>
@@ -297,6 +293,6 @@
     <!-- 底部 Snackbar -->
     <div id="snackbar" class="snackbar hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./app.js?v=1.0.0"></script>
+    <script type="module" src="./app.js?v=1.0.1"></script>
   </body>
 </html>

@@ -320,7 +320,7 @@ class AttachmentStore:
         content_type: str = "",
         owner_umo: str = "",
         owner_sender_id: str = "",
-        expected_size: int = 0,
+        expected_size: int | None = None,
         source_key: str = "",
     ) -> AttachmentRecord:
         filename = str(filename or "attachment").replace("\\", "/").split("/")[-1]
@@ -344,8 +344,12 @@ class AttachmentStore:
             writable = max(
                 0, self.max_total_bytes - max(0, self._disk_bytes() - reclaimable)
             )
-            estimate = max(0, int(expected_size))
-            reserve = min(estimate, writable) if estimate else writable
+            # 大小未知时才按全部可写空间预留；已知为 0 字节的文件不应清空缓存
+            reserve = (
+                writable
+                if expected_size is None
+                else min(max(0, int(expected_size)), writable)
+            )
             self._make_room(reserve)
             available = self.max_total_bytes - self._disk_bytes()
             attachment_id = uuid.uuid4().hex

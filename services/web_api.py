@@ -514,7 +514,11 @@ class EmailCenterWebApi:
                         content_type=str(
                             upload.content_type or "application/octet-stream"
                         ),
-                        expected_size=int(getattr(raw, "size", 0) or 0),
+                        expected_size=(
+                            int(raw.size)
+                            if isinstance(getattr(raw, "size", None), int)
+                            else None
+                        ),
                     )
                     return index.update_draft(
                         draft_id,
@@ -749,7 +753,7 @@ class EmailCenterWebApi:
                     "date": mail.date,
                     "date_ts": mail.timestamp,
                     "body": body,
-                    "body_truncated": len(body) < len(mail.body),
+                    "body_truncated": len(mail.body) > body_limit,
                     "body_cached": bool(
                         self.plugin._mail_index is not None
                         and self.plugin.sync_service.body_cache_enabled()
