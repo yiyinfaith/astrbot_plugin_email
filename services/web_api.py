@@ -30,9 +30,11 @@ from ..core.constants import (
     PAGE_API_PREFIX,
     PLUGIN_VERSION,
 )
+from ..core.oauth import TOKEN_STORE, auth_type, is_oauth
 from ..mail.imap_client import (
     MailFolder,
     MailNotFoundError,
+    set_seen_flags,
     test_imap,
     transfer_message,
 )
@@ -126,6 +128,12 @@ class EmailCenterWebApi:
             ("/folders/create", self.create_folder, ["POST"], "Mail Center create folder"),
             ("/messages/copy", self.copy_message, ["POST"], "Mail Center copy message"),
             ("/messages/move", self.move_message, ["POST"], "Mail Center move message"),
+            ("/messages/mark_read", self.mark_read, ["POST"], "Mail Center mark read/unread"),
+            ("/messages/trash", self.trash_message, ["POST"], "Mail Center move message to trash"),
+            ("/messages/spam", self.spam_message, ["POST"], "Mail Center move message to junk"),
+            ("/oauth/start", self.oauth_start, ["POST"], "Mail Center OAuth start"),
+            ("/oauth/complete", self.oauth_complete, ["POST"], "Mail Center OAuth complete"),
+            ("/oauth/revoke", self.oauth_revoke, ["POST"], "Mail Center OAuth revoke"),
             ("/sync", self.sync_accounts, ["POST"], "Mail Center index sync"),
             ("/drafts", self.list_drafts, ["GET"], "Mail Center drafts"),
             ("/draft", self.get_draft, ["GET"], "Mail Center draft detail"),
@@ -317,6 +325,9 @@ class EmailCenterWebApi:
                 },
             },
             "sync_warning": one_line(self.plugin._index_warnings.get(aid, ""), 180),
+            "auth_type": auth_type(account),
+            "oauth": TOKEN_STORE.status(account) if is_oauth(account) else None,
+            "idle": self.plugin.notification_service.idle_state(aid),
         }
         index = self.plugin._mail_index
         payload["index"] = index.stats(aid, folder) if index is not None else None
@@ -702,6 +713,7 @@ class EmailCenterWebApi:
                 since_ts=since_ts,
                 before_date_ts=cursor[0] if cursor else None,
                 before_uid=cursor[1] if cursor else None,
+                unread_only=str(query.get("unread") or "") in {"1", "true"},
             )
             next_cursor = self._encode_cursor(items[-1]) if has_more and items else ""
             stats = await asyncio.to_thread(index.stats, aid, folder)
@@ -741,6 +753,14 @@ class EmailCenterWebApi:
                 100000,
             )
             body = mail.body_preview(body_limit)
+            index = self.plugin._mail_index
+            header = (
+                await asyncio.to_thread(
+                    index.get_header, account_key(account), folder, uid
+                )
+                if index is not None
+                else None
+            )
             return self._ok(
                 {
                     "account_id": account_key(account),
@@ -760,6 +780,8 @@ class EmailCenterWebApi:
                     ),
                     "has_attachments": mail.has_attachments,
                     "message_id": mail.message_id,
+                    "html": mail.html,
+                    "seen": header.seen if header is not None else bool(mail.seen),
                 }
             )
         except Exception as exc:
@@ -816,6 +838,8 @@ class EmailCenterWebApi:
                     or len(body) < len(cached.body_text),
                     "has_attachments": header.has_attachments,
                     "message_id": header.message_id,
+                    "html": cached.html_text,
+                    "seen": header.seen,
                     "from_cache": True,
                 }
             )
@@ -944,7 +968,36 @@ class EmailCenterWebApi:
         except Exception as exc:
             return self._error(exc)
 
-    async def _transfer(self, *, move: bool) -> dict[str, Any]:
+    async def _special_folder(self, account: dict[str, Any], kind: str) -> str:
+        """按 SPECIAL-USE 标记（失败时按常见名称）找到已删除 / 垃圾邮件文件夹。"""
+        index = self._require_index()
+        folders = await asyncio.to_thread(index.list_folders, account_key(account))
+        if not folders:
+            folders = await self._refresh_account_folders(account)
+        names = {
+            "trash": {"trash", "deleted", "deleted items", "deleted messages", "已删除", "已删除邮件", "废件箱"},
+            "junk": {"junk", "spam", "junk e-mail", "junk email", "bulk mail", "垃圾邮件", "垃圾箱"},
+        }[kind]
+        selectable = [item for item in folders if item.selectable]
+        match = next((item for item in selectable if item.special_use == kind), None)
+        if match is None:
+            match = next(
+                (
+                    item
+                    for item in selectable
+                    if item.display_name.casefold() in names
+                    or item.name.casefold() in names
+                ),
+                None,
+            )
+        if match is None:
+            label = "已删除" if kind == "trash" else "垃圾邮件"
+            raise ValueError(f"没有找到“{label}”文件夹，请先刷新文件夹清单。")
+        return match.name
+
+    async def _transfer(
+        self, *, move: bool, special_target: str = ""
+    ) -> dict[str, Any]:
         try:
             self._require_auth()
             payload = await self._json_payload()
@@ -952,7 +1005,16 @@ class EmailCenterWebApi:
                 payload.get("account_id"), capability="organize_enabled"
             )
             source = await self._folder(account, payload.get("source_folder"))
-            target = await self._folder(account, payload.get("target_folder"))
+            if special_target:
+                target = await self._special_folder(account, special_target)
+                if target == source:
+                    raise ValueError(
+                        "邮件已在已删除文件夹中。"
+                        if special_target == "trash"
+                        else "邮件已在垃圾邮件文件夹中。"
+                    )
+            else:
+                target = await self._folder(account, payload.get("target_folder"))
             uid = safe_int(payload.get("uid"), 0, 0, 2_147_483_647)
             if uid <= 0:
                 raise ValueError("邮件 UID 必须是正整数。")
@@ -984,7 +1046,7 @@ class EmailCenterWebApi:
                 await self.plugin.sync_service.sync_account_index(
                     account, folder=source, force_reconcile=True
                 )
-            operation = "move" if move else "copy"
+            operation = special_target or ("move" if move else "copy")
             self.plugin._log_mail_operation(
                 f"web_{operation}", account, uid=uid, detail=f"{source} -> {target}"
             )
@@ -997,6 +1059,98 @@ class EmailCenterWebApi:
 
     async def move_message(self) -> dict[str, Any]:
         return await self._transfer(move=True)
+
+    async def trash_message(self) -> dict[str, Any]:
+        return await self._transfer(move=True, special_target="trash")
+
+    async def spam_message(self) -> dict[str, Any]:
+        return await self._transfer(move=True, special_target="junk")
+
+    async def mark_read(self) -> dict[str, Any]:
+        try:
+            self._require_auth()
+            payload = await self._json_payload()
+            account = self._resolve_account(
+                payload.get("account_id"), capability="query_enabled"
+            )
+            folder = await self._folder(account, payload.get("folder"))
+            raw_uids = payload.get("uids")
+            if not isinstance(raw_uids, list):
+                raw_uids = [payload.get("uid")]
+            uids = sorted(
+                {safe_int(item, 0, 0, 2_147_483_647) for item in raw_uids[:500]} - {0}
+            )
+            if not uids:
+                raise ValueError("缺少要标记的邮件 UID。")
+            seen = bool(payload.get("seen", True))
+            index = self._require_index()
+            aid = account_key(account)
+            state = await asyncio.to_thread(index.get_state, aid, folder)
+            if state is None:
+                raise KeyError("该文件夹尚无本地索引。")
+            async with self.plugin._lock_for(account):
+                await asyncio.to_thread(
+                    set_seen_flags,
+                    account,
+                    folder,
+                    uids,
+                    state.uidvalidity,
+                    seen,
+                    self.plugin.sync_service.timeout(),
+                )
+                await asyncio.to_thread(
+                    index.set_seen, aid, folder, state.uidvalidity, uids, seen
+                )
+            self.plugin._log_mail_operation(
+                "web_mark_read" if seen else "web_mark_unread",
+                account,
+                detail=f"{folder} x{len(uids)}",
+            )
+            stats = await asyncio.to_thread(index.stats, aid, folder)
+            return self._ok({"uids": uids, "seen": seen, "index": stats})
+        except Exception as exc:
+            return self._error(exc)
+
+    def _oauth_account(self, payload: dict[str, Any]) -> dict[str, Any]:
+        account = self._resolve_account(payload.get("account_id"))
+        if not is_oauth(account):
+            raise ValueError("该账户的登录方式不是 OAuth2，请先在插件配置中修改“登录方式”。")
+        return account
+
+    async def oauth_start(self) -> dict[str, Any]:
+        try:
+            self._require_auth()
+            account = self._oauth_account(await self._json_payload())
+            return self._ok(await asyncio.to_thread(TOKEN_STORE.start, account))
+        except Exception as exc:
+            return self._error(exc)
+
+    async def oauth_complete(self) -> dict[str, Any]:
+        try:
+            self._require_auth()
+            payload = await self._json_payload()
+            account = self._oauth_account(payload)
+            await asyncio.to_thread(
+                TOKEN_STORE.complete,
+                account,
+                str(payload.get("redirect_url") or "")[:8192],
+                self.plugin.sync_service.timeout(),
+            )
+            self.plugin._log_mail_operation("web_oauth_authorized", account)
+            self.plugin.notification_service.restart_idle()
+            return self._ok(TOKEN_STORE.status(account))
+        except Exception as exc:
+            return self._error(exc)
+
+    async def oauth_revoke(self) -> dict[str, Any]:
+        try:
+            self._require_auth()
+            account = self._oauth_account(await self._json_payload())
+            await asyncio.to_thread(TOKEN_STORE.revoke, account)
+            self.plugin._log_mail_operation("web_oauth_revoked", account)
+            return self._ok(TOKEN_STORE.status(account))
+        except Exception as exc:
+            return self._error(exc)
 
     @staticmethod
     def _addresses(value: Any) -> tuple[str, ...]:

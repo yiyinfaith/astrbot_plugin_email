@@ -6,6 +6,7 @@ from pathlib import Path
 PROMPTS_PATH = Path(__file__).resolve().parent.parent / "prompts.json"
 REQUIRED_PROMPTS = {
     "default_narration",
+    "digest_narration",
     "history_placeholder",
     "direct_narration_tool_output",
     "cron_narration_note",

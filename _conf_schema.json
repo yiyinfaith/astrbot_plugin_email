@@ -72,9 +72,31 @@
             "hint": "留空时使用邮箱地址。",
             "default": ""
           },
+          "auth_type": {
+            "type": "string",
+            "description": "登录方式",
+            "hint": "普通邮箱使用授权码。Gmail / Outlook 可选 OAuth2：填好客户端 ID 后保存，再到邮件中心“账户概览”点击“OAuth 授权”。",
+            "options": ["password", "oauth2_google", "oauth2_microsoft"],
+            "labels": ["授权码 / 应用密码", "Google OAuth2 (Gmail)", "Microsoft OAuth2 (Outlook)"],
+            "default": "password"
+          },
           "password": {
             "type": "string",
             "description": "邮箱应用密码/授权码",
+            "hint": "登录方式为 OAuth2 时留空。",
+            "secret": true,
+            "default": ""
+          },
+          "oauth_client_id": {
+            "type": "string",
+            "description": "OAuth 客户端 ID",
+            "hint": "仅 OAuth2 登录使用。Google 请创建“桌面应用”类型的 OAuth 客户端；Microsoft 请注册“移动和桌面应用程序”平台并添加重定向 URI http://localhost。",
+            "default": ""
+          },
+          "oauth_client_secret": {
+            "type": "string",
+            "description": "OAuth 客户端密钥",
+            "hint": "Google 桌面应用需要填写；Microsoft 公共客户端留空。",
             "secret": true,
             "default": ""
           },
@@ -191,7 +213,7 @@
       "poll_interval_seconds": {
         "type": "int",
         "description": "自动检查间隔（秒）",
-        "hint": "可用范围最小 30 秒。",
+        "hint": "可用范围最小 30 秒。开启长连接监听时，这是连接上轻量查询变化的间隔，不再每次重新登录。",
         "default": 60
       },
       "network_timeout_seconds": {
@@ -214,6 +236,12 @@
         "description": "WebUI 与 LLM 查询工具显示正文最大字符数",
         "hint": "作用于网页详情和 LLM 邮件详情工具，不影响新邮件转述输入。",
         "default": 12000
+      },
+      "imap_idle_enabled": {
+        "type": "bool",
+        "description": "邮箱长连接监听",
+        "hint": "每个账户保持一条已登录的 IMAP 连接：服务器支持 IDLE 时等待推送（新邮件几乎即时到达）；不支持时（如 163）在同一连接上按“自动检查间隔”轻量查询变化。只在有变化时和每 15 分钟兜底时重新登录检查，大幅减少登录次数与“异地登录”提醒。关闭后每个检查间隔都会重新登录。",
+        "default": true
       }
     }
   },
@@ -229,6 +257,12 @@
         "options": ["title", "llm", "cron"],
         "labels": ["仅通知标题 (title)", "人格转述 (llm)", "定时任务 Agent 转述 (cron)"],
         "default": "title"
+      },
+      "notification_merge_threshold": {
+        "type": "int",
+        "description": "合并通知阈值",
+        "hint": "同一账户一次检查到的新邮件达到该数量时，合并为一条摘要通知（llm/cron 模式也只转述一次）。填 0 表示从不合并。",
+        "default": 3
       },
       "narration_provider_id": {
         "type": "string",

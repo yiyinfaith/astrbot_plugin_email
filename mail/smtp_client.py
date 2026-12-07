@@ -9,6 +9,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any
 
+from ..core.oauth import is_oauth, xoauth2_string
 from ..core.proxy import ProxyConfig, create_connection, proxy_config_from_account
 from .parser import ParsedMail, safe_attachment_filename
 
@@ -54,9 +55,24 @@ def _smtp_identity(account: dict[str, Any]) -> tuple[str, str, str]:
     password = str(account.get("smtp_password") or account.get("password") or "")
     if not email_addr or "@" not in parseaddr(email_addr)[1]:
         raise ValueError("发件邮箱地址无效。")
-    if not username or not password:
+    if not username or (not password and not is_oauth(account)):
         raise ValueError("SMTP 用户名或授权码未配置。")
     return email_addr, username, password
+
+
+def _login(client: smtplib.SMTP, account: dict[str, Any], timeout: int) -> None:
+    _, username, password = _smtp_identity(account)
+    if is_oauth(account):
+        auth_string = xoauth2_string(account, username, timeout)
+        client.ehlo_or_helo_if_needed()
+        # 认证失败时服务器会发来错误详情作为质询，按规范回空行结束
+        client.auth(
+            "XOAUTH2",
+            lambda challenge=None: auth_string if challenge is None else "",
+            initial_response_ok=True,
+        )
+    else:
+        client.login(username, password)
 
 
 def _validate_header(value: str, label: str) -> str:
@@ -227,10 +243,10 @@ def build_draft_message(
 def send_message(
     account: dict[str, Any], message: EmailMessage, timeout: int = 20
 ) -> None:
-    _, username, password = _smtp_identity(account)
+    _smtp_identity(account)
     client = _connect(account, timeout)
     try:
-        client.login(username, password)
+        _login(client, account, timeout)
         refused = client.send_message(message)
         if refused:
             raise RuntimeError("SMTP 服务器拒收了部分或全部收件人。")
@@ -299,10 +315,10 @@ def send_reply(
 
 
 def test_smtp(account: dict[str, Any], timeout: int = 20) -> None:
-    _, username, password = _smtp_identity(account)
+    _smtp_identity(account)
     client = _connect(account, timeout)
     try:
-        client.login(username, password)
+        _login(client, account, timeout)
         code, _ = client.noop()
         if int(code) >= 400:
             raise RuntimeError("SMTP NOOP 测试失败。")

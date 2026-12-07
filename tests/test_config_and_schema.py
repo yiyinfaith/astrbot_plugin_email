@@ -6,7 +6,6 @@ from pathlib import Path
 
 from astrbot_plugin_email.core.config import (
     CONFIG_SECTIONS,
-    config_get,
     resolve_cache_retention_days,
 )
 from astrbot_plugin_email.core.constants import (
@@ -48,16 +47,8 @@ def test_schema_sections_and_removed_groups():
         "cache_retention_days",
         "attachment_cache_max_total_mb",
     }
-    # 统一缓存保留天数优先读新键，并平滑回退旧键
-    assert resolve_cache_retention_days(
-        {"storage_settings": {"cache_retention_days": 45, "body_cache_retention_days": 90}},
-        legacy_key="body_cache_retention_days",
-    ) == 45
-    assert resolve_cache_retention_days(
-        {"storage_settings": {"attachment_retention_days": 30}},
-        legacy_key="attachment_retention_days",
-    ) == 30
-    assert config_get({"storage_settings": {"local_index_sync_batch_size": 120}}, "local_index_sync_batch_size", 100) == 120
+    assert resolve_cache_retention_days({"storage_settings": {"cache_retention_days": 45}}) == 45
+    assert resolve_cache_retention_days({}) == 90
 
 
 def test_schema_exposes_builtin_placeholder_and_narration_prompt():
@@ -101,11 +92,11 @@ def test_metadata_and_i18n_v430_spec():
         i18n = json.loads((ROOT / ".astrbot-plugin" / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
         assert "views" in i18n
         assert "pages" not in i18n
-        assert i18n["views"]["mailbox"]["title"].strip()
+        assert i18n["views"]["dashboard"]["title"].strip()
 
 
 def test_webui_assets_versioning_bindings_and_cleanliness():
-    view_dir = ROOT / "views" / "mailbox"
+    view_dir = ROOT / "views" / "dashboard"
     assert (view_dir / "index.html").is_file()
     assert not (ROOT / "pages").exists()
 

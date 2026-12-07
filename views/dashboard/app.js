@@ -1,4 +1,4 @@
-import { CustomSelect } from "./custom-select.js?v=1.0.2";
+import { CustomSelect } from "./custom-select.js?v=1.1.0";
 
 const state = {
   bridge: null,
@@ -23,6 +23,12 @@ const state = {
   draftAttachments: [],
   replyPrefill: null,
   detailFolderSelect: null,
+  unreadOnly: false,
+  listLoading: false,
+  autosaveTimer: null,
+  autosavePromise: null,
+  autosavedAt: 0,
+  draftEditCounter: 0,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -49,6 +55,7 @@ const elements = {
   mailSearch: $("#mail-search"),
   mailSince: $("#mail-since"),
   searchButton: $("#search-button"),
+  unreadFilter: $("#unread-filter"),
   syncWarning: $("#sync-warning"),
   messageCount: $("#message-count"),
   messageList: $("#message-list"),
@@ -267,8 +274,19 @@ function applyContext(context = {}) {
   state.context = context || {};
   applyTheme(state.context);
   if (state.bridge?.t) {
-    document.title = state.bridge.t("views.mailbox.title", "邮件中心");
+    document.title = state.bridge.t("views.dashboard.title", "邮件中心");
   }
+}
+
+function idleLabel(account) {
+  const labels = {
+    active: "实时推送已连接",
+    watching: "长连接监听中",
+    connecting: "长连接建立中",
+    reconnecting: "长连接重连中",
+    disabled: "长连接已关闭，定时登录检查",
+  };
+  return labels[account.idle?.state] || "";
 }
 
 function renderMetrics() {
@@ -293,9 +311,12 @@ function renderMetrics() {
     elements.metricAccount.textContent = account.name;
     elements.metricAccount.title = account.email || account.account_id;
     elements.metricAccountDetail.textContent = parts.join(" · ") || account.email || account.account_id;
+    const idle = idleLabel(account);
+    if (idle) parts.unshift(idle);
+    elements.metricAccountDetail.textContent = parts.join(" · ") || account.email || account.account_id;
     const index = account.index || {};
     elements.metricIndex.textContent = String(index.active || 0);
-    elements.metricIndexDetail.textContent = `${index.history_complete ? "历史已完整" : "历史回填中"} · 正文缓存 ${index.cached_bodies || 0} 封`;
+    elements.metricIndexDetail.textContent = `${index.unread ? `${index.unread} 封未读 · ` : ""}${index.history_complete ? "历史已完整" : "历史回填中"} · 正文缓存 ${index.cached_bodies || 0} 封`;
   }
 
   const cache = state.attachmentCache;
@@ -387,7 +408,8 @@ function renderFolders() {
   for (const folder of state.folders) {
     const option = document.createElement("option");
     option.value = folder.name;
-    option.textContent = folder.display_name || folder.name;
+    const unreadText = folder.stats?.unread ? `（${folder.stats.unread} 未读）` : "";
+    option.textContent = `${folder.display_name || folder.name}${unreadText}`;
     elements.mobileFolder.append(option);
 
     const button = document.createElement("button");
@@ -397,8 +419,10 @@ function renderFolders() {
     const name = document.createElement("span");
     name.textContent = folder.display_name || folder.name;
     const count = document.createElement("span");
-    count.className = "folder-count";
-    count.textContent = String(folder.stats?.active || 0);
+    const unread = folder.stats?.unread || 0;
+    count.className = `folder-count${unread ? " has-unread" : ""}`;
+    count.textContent = unread ? String(unread) : String(folder.stats?.active || 0);
+    count.title = unread ? `${unread} 封未读 / 共 ${folder.stats?.active || 0} 封` : `共 ${folder.stats?.active || 0} 封`;
     button.append(name, count);
     button.onclick = async () => {
       state.folder = folder.name;
@@ -447,23 +471,17 @@ async function loadMessages(reset = true) {
     elements.messageCount.textContent = "正在读取…";
     elements.messageList.replaceChildren(emptyNode("正在读取本地索引…", "loading"));
   }
+  state.listLoading = true;
   try {
     const data = await apiGet("messages", {
-      account_id: state.accountId,
-      folder: state.folder,
-      q: elements.mailSearch.value.trim(),
-      since: elements.mailSince.value,
+      ...messageQuery(),
       cursor: reset ? "" : state.nextCursor,
       limit: 50,
     });
     state.messages = reset ? data.items || [] : state.messages.concat(data.items || []);
     state.nextCursor = data.next_cursor || "";
     state.hasMore = Boolean(data.has_more);
-    const selectedFolder = state.folders.find((item) => item.name === state.folder);
-    if (selectedFolder && data.index) {
-      selectedFolder.stats = data.index;
-      renderFolders();
-    }
+    updateFolderStats(data.index);
     elements.syncWarning.textContent = data.sync_warning || "";
     elements.syncWarning.classList.toggle("hidden", !data.sync_warning);
     renderMessageList();
@@ -471,21 +489,102 @@ async function loadMessages(reset = true) {
     elements.messageCount.textContent = "读取失败";
     elements.messageList.replaceChildren(emptyNode(error.message));
     showSnackbar(error.message, "error");
+  } finally {
+    state.listLoading = false;
+  }
+}
+
+function messageQuery() {
+  return {
+    account_id: state.accountId,
+    folder: state.folder,
+    q: elements.mailSearch.value.trim(),
+    since: elements.mailSince.value,
+    unread: state.unreadOnly ? "1" : "",
+  };
+}
+
+function updateFolderStats(stats) {
+  const selectedFolder = state.folders.find((item) => item.name === state.folder);
+  if (selectedFolder && stats) {
+    selectedFolder.stats = stats;
+    renderFolders();
+  }
+}
+
+/* 每分钟静默刷新第一页（只读本地索引，不登录邮箱），有新邮件时提示 */
+async function autoRefreshMessages() {
+  if (
+    document.hidden ||
+    state.activeTab !== "mailbox" ||
+    state.listLoading ||
+    !state.accountId ||
+    document.body.classList.contains("modal-open")
+  ) {
+    return;
+  }
+  const query = messageQuery();
+  let data;
+  try {
+    data = await apiGet("messages", { ...query, cursor: "", limit: 50 });
+  } catch (_error) {
+    return;
+  }
+  // 请求期间切换了账户、文件夹或筛选条件时丢弃结果
+  if (JSON.stringify(query) !== JSON.stringify(messageQuery()) || state.listLoading) return;
+  const fresh = data.items || [];
+  const known = new Map(state.messages.map((item) => [item.uid, item]));
+  const added = fresh.filter((item) => !known.has(item.uid));
+  let changed = added.length > 0;
+  for (const item of fresh) {
+    const current = known.get(item.uid);
+    if (!current) continue;
+    if (current.seen !== item.seen || current.body_cached !== item.body_cached) {
+      current.seen = item.seen;
+      current.body_cached = item.body_cached;
+      changed = true;
+    }
+  }
+  if (state.messages.length <= 50 && !state.nextCursor) {
+    const freshUids = new Set(fresh.map((item) => item.uid));
+    if (state.messages.some((item) => !freshUids.has(item.uid))) changed = true;
+  }
+  if (!changed) return;
+  if (state.messages.length <= fresh.length) {
+    // 只加载了第一页：直接替换，保留已有的云端校验状态
+    state.messages = fresh.map((item) => ({
+      ...item,
+      verificationStatus: known.get(item.uid)?.verificationStatus,
+    }));
+    state.nextCursor = data.next_cursor || "";
+    state.hasMore = Boolean(data.has_more);
+  } else {
+    state.messages = added.concat(state.messages);
+  }
+  updateFolderStats(data.index);
+  renderMessageList();
+  const unreadAdded = added.filter((item) => !item.seen).length;
+  if (added.length) {
+    showSnackbar(`收到 ${added.length} 封新邮件${unreadAdded ? `（${unreadAdded} 封未读）` : ""}`, "success");
   }
 }
 
 function renderMessageList() {
   const folder = state.folders.find((item) => item.name === state.folder);
-  elements.messageCount.textContent = `${folder?.display_name || state.folder || "邮件"} · 已加载 ${state.messages.length} 封${state.hasMore ? "，还有更早邮件" : ""}`;
+  const unread = folder?.stats?.unread || 0;
+  elements.messageCount.textContent = `${folder?.display_name || state.folder || "邮件"} · 已加载 ${state.messages.length} 封${unread ? ` · ${unread} 封未读` : ""}${state.hasMore ? "，还有更早邮件" : ""}`;
   elements.messageList.replaceChildren();
   if (!state.messages.length) {
-    elements.messageList.append(emptyNode("当前条件下没有邮件。"));
+    elements.messageList.append(
+      emptyNode(state.unreadOnly ? "没有未读邮件。" : "当前条件下没有邮件。")
+    );
   }
   for (const message of state.messages) {
     const item = document.createElement("div");
-    item.className = `message-item${message.uid === state.selectedUid ? " active" : ""}`;
+    item.className = `message-item${message.uid === state.selectedUid ? " active" : ""}${message.seen === false ? " unread" : ""}`;
     item.tabIndex = 0;
     item.setAttribute("role", "button");
+    if (message.seen === false) item.setAttribute("aria-label", `未读：${message.subject || "(无主题)"}`);
 
     const meta = document.createElement("div");
     meta.className = "message-meta";
@@ -519,7 +618,14 @@ function renderMessageList() {
       flags.append(stale, refresh);
     }
 
-    item.append(meta, subject, flags);
+    item.append(meta, subject);
+    if (message.snippet) {
+      const snippet = document.createElement("div");
+      snippet.className = "message-snippet";
+      snippet.textContent = `…${message.snippet.replace(/\s+/g, " ").trim()}…`;
+      item.append(snippet);
+    }
+    item.append(flags);
     item.onclick = () => openMessage(message.uid);
     item.onkeydown = (event) => {
       if (event.target === item && (event.key === "Enter" || event.key === " ")) {
@@ -692,7 +798,30 @@ function renderMessageDetail(message) {
     }
   };
 
-  actions.append(reply, forward, refreshBtn);
+  const seenBtn = document.createElement("button");
+  seenBtn.type = "button";
+  seenBtn.className = "row-action";
+  const indexed = () => state.messages.find((item) => item.uid === message.uid);
+  const isSeen = () => (indexed()?.seen ?? message.seen) !== false;
+  seenBtn.textContent = isSeen() ? "标为未读" : "标为已读";
+  seenBtn.onclick = () => toggleSeen(message, seenBtn, !isSeen());
+
+  actions.append(reply, forward, seenBtn, refreshBtn);
+
+  const organize = Boolean(currentAccount()?.organize_enabled);
+  for (const [kind, label] of [
+    ["spam", "垃圾邮件"],
+    ["trash", "删除"],
+  ]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = kind === "trash" ? "row-action danger-action" : "row-action";
+    button.textContent = label;
+    button.disabled = !organize;
+    button.title = organize ? "" : "需在账户配置中开启“允许 WebUI 整理邮件和文件夹”";
+    button.onclick = () => discardMessage(message, kind, button);
+    actions.append(button);
+  }
   elements.messageDetail.append(back, title, meta, actions);
 
   if (message.from_cache) {
@@ -749,7 +878,163 @@ function renderMessageDetail(message) {
   const body = document.createElement("div");
   body.className = "detail-body";
   body.textContent = message.body || "（无可显示的纯文本正文）";
-  elements.messageDetail.append(body);
+
+  if (!message.html) {
+    elements.messageDetail.append(body);
+    return;
+  }
+  const viewBar = document.createElement("div");
+  viewBar.className = "body-view-bar";
+  const toggle = document.createElement("div");
+  toggle.className = "segmented";
+  toggle.setAttribute("role", "group");
+  toggle.setAttribute("aria-label", "正文显示方式");
+  const htmlTab = document.createElement("button");
+  htmlTab.type = "button";
+  htmlTab.textContent = "排版视图";
+  const textTab = document.createElement("button");
+  textTab.type = "button";
+  textTab.textContent = "纯文本";
+  toggle.append(htmlTab, textTab);
+  const remoteNotice = document.createElement("div");
+  remoteNotice.className = "remote-notice";
+  viewBar.append(toggle, remoteNotice);
+
+  const frameHost = document.createElement("div");
+  frameHost.className = "html-body";
+  let allowRemote = false;
+  const hasRemote = /(?:src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?\s*https?:/i.test(message.html);
+  const renderRemoteNotice = () => {
+    remoteNotice.replaceChildren();
+    if (!hasRemote) return;
+    const text = document.createElement("span");
+    text.textContent = allowRemote ? "已显示远程图片" : "已阻止远程图片，防止发件人追踪是否已读";
+    remoteNotice.append(text);
+    if (!allowRemote) {
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "link-button";
+      show.textContent = "显示图片";
+      show.onclick = () => {
+        allowRemote = true;
+        renderRemoteNotice();
+        frameHost.replaceChildren(buildMailFrame(message.html, true));
+      };
+      remoteNotice.append(show);
+    }
+  };
+  const setMode = (mode) => {
+    const html = mode === "html";
+    htmlTab.classList.toggle("active", html);
+    textTab.classList.toggle("active", !html);
+    htmlTab.setAttribute("aria-pressed", String(html));
+    textTab.setAttribute("aria-pressed", String(!html));
+    frameHost.classList.toggle("hidden", !html);
+    body.classList.toggle("hidden", html);
+    remoteNotice.classList.toggle("hidden", !html);
+  };
+  htmlTab.onclick = () => setMode("html");
+  textTab.onclick = () => setMode("text");
+  frameHost.append(buildMailFrame(message.html, false));
+  renderRemoteNotice();
+  setMode("html");
+  elements.messageDetail.append(viewBar, frameHost, body);
+}
+
+/* 在禁止脚本的沙箱 iframe 中渲染 HTML 邮件；CSP 默认拦截全部远程资源 */
+function buildMailFrame(html, allowRemote) {
+  const frame = document.createElement("iframe");
+  frame.className = "mail-frame";
+  frame.title = "邮件正文";
+  frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  const remote = allowRemote ? " https: http:" : "";
+  if (!allowRemote) {
+    // 先改写远程地址，避免被 CSP 拦截时刷控制台错误；CSP 仍作为第二道防线
+    html = html
+      .replace(/(\s)(src|srcset|background)(\s*=\s*["']?\s*)(https?:|\/\/)/gi, "$1data-blocked-$2$3$4")
+      .replace(/url\(\s*(["']?)\s*(?:https?:|\/\/)[^)]*\)/gi, "none");
+  }
+  const csp = `default-src 'none'; img-src data:${remote}; style-src 'unsafe-inline'${remote}; font-src data:${remote}; media-src data:${remote}`;
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;padding:0;background:#fff;color:#1a1a1a;}body{padding:16px;font:14px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere;}img{max-width:100%;height:auto;}table{max-width:100%;}pre{white-space:pre-wrap;}</style></head><body>${html}</body></html>`;
+  const fit = () => {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc?.documentElement) return;
+      frame.style.height = `${Math.max(120, doc.documentElement.scrollHeight)}px`;
+    } catch (_error) {
+      // 无法读取时保持默认高度
+    }
+  };
+  frame.addEventListener("load", () => {
+    fit();
+    try {
+      for (const image of frame.contentDocument.images) {
+        if (!image.complete) image.addEventListener("load", fit, { once: true });
+      }
+      new ResizeObserver(fit).observe(frame.contentDocument.body);
+    } catch (_error) {
+      // 忽略
+    }
+  });
+  return frame;
+}
+
+async function toggleSeen(message, button, seen) {
+  setBusy(button, true, "处理中…");
+  try {
+    const data = await apiPost("messages/mark_read", {
+      account_id: message.account_id,
+      folder: message.folder,
+      uids: [message.uid],
+      seen,
+    });
+    message.seen = seen;
+    const indexed = state.messages.find((item) => item.uid === message.uid);
+    if (indexed) indexed.seen = seen;
+    updateFolderStats(data.index);
+    setBusy(button, false);
+    button.textContent = seen ? "标为未读" : "标为已读";
+    button.onclick = () => toggleSeen(message, button, !seen);
+    if (state.unreadOnly && seen) {
+      state.messages = state.messages.filter((item) => item.uid !== message.uid);
+    }
+    renderMessageList();
+    showSnackbar(seen ? "已标为已读" : "已标为未读", "success");
+  } catch (error) {
+    setBusy(button, false);
+    showSnackbar(error.message, "error");
+  }
+}
+
+async function discardMessage(message, kind, button) {
+  const trash = kind === "trash";
+  const confirmed = await confirmAction(
+    trash ? "删除这封邮件？" : "标记为垃圾邮件？",
+    trash
+      ? `“${message.subject || "(无主题)"}”将被移到云端“已删除”文件夹，可在那里恢复。`
+      : `“${message.subject || "(无主题)"}”将被移到云端“垃圾邮件”文件夹。`,
+    trash ? "移到已删除" : "移到垃圾邮件",
+    { destructive: true }
+  );
+  if (!confirmed) return;
+  setBusy(button, true, "处理中…");
+  try {
+    const result = await apiPost(`messages/${kind}`, {
+      account_id: message.account_id,
+      source_folder: message.folder,
+      uid: message.uid,
+    });
+    state.messages = state.messages.filter((item) => item.uid !== message.uid);
+    returnToMessageList();
+    const target = state.folders.find((item) => item.name === result.target_folder);
+    showSnackbar(`已移到“${target?.display_name || result.target_folder}”`, "success");
+    await loadFolders();
+    await loadMessages(true);
+  } catch (error) {
+    setBusy(button, false);
+    showSnackbar(error.message, "error");
+  }
 }
 
 function attachmentRow(item) {
@@ -1010,6 +1295,7 @@ function renderDraftList() {
 }
 
 async function canReplaceDraft() {
+  await settleAutosave();
   if (state.draftBusy) {
     showSnackbar("请等待当前草稿操作完成。", "error");
     return false;
@@ -1043,7 +1329,9 @@ async function openDraft(draftId) {
 }
 
 function selectDraft(draft) {
+  clearTimeout(state.autosaveTimer);
   state.draftSession += 1;
+  state.autosavedAt = 0;
   state.draft = draft;
   state.draftDirty = false;
   state.draftAttachments = [...(draft.attachments || [])];
@@ -1065,7 +1353,9 @@ function selectDraft(draft) {
 
 async function newDraft(prefill = {}, skipPrompt = false) {
   if (!skipPrompt && !(await canReplaceDraft())) return;
+  clearTimeout(state.autosaveTimer);
   state.draftSession += 1;
+  state.autosavedAt = 0;
   state.draft = null;
   state.draftDirty = Boolean(prefill.subject || prefill.body || prefill.to);
   state.draftAttachments = [];
@@ -1099,10 +1389,13 @@ function renderDraftStatus() {
     elements.draftSourceBadge.className = `badge${isBot ? " warn" : ""}`;
   }
 
+  elements.draftStatus.title = "";
   elements.draftStatus.textContent = state.draftDirty
     ? "有未保存修改"
     : state.draft
-      ? draftStatusLabel(status)
+      ? state.autosavedAt
+        ? `${draftStatusLabel(status)} · 已自动保存 ${new Date(state.autosavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+        : draftStatusLabel(status)
       : "未保存";
   elements.draftStatus.className = `badge ${state.draftDirty ? "" : status}`;
 
@@ -1195,6 +1488,7 @@ function renderDraftAttachments() {
 }
 
 async function uploadFilesToDraft(files) {
+  await settleAutosave();
   if (!files.length || state.draftBusy || ["sending", "sent", "cancelled"].includes(state.draft?.status)) {
     return;
   }
@@ -1248,6 +1542,7 @@ function draftFormPayload() {
 }
 
 async function saveDraft({ silent = false } = {}) {
+  await settleAutosave();
   if (state.draftBusy) return null;
   state.draftBusy = true;
   renderDraftStatus();
@@ -1284,6 +1579,7 @@ async function saveDraft({ silent = false } = {}) {
 }
 
 async function approveDraft() {
+  await settleAutosave();
   if (state.draftBusy || !state.draft || state.draftDirty) return;
   state.draftBusy = true;
   renderDraftStatus();
@@ -1307,6 +1603,7 @@ async function approveDraft() {
 }
 
 async function sendDraft() {
+  await settleAutosave();
   if (state.draftBusy) return;
   const isBot = state.draft?.source === "bot";
 
@@ -1367,6 +1664,7 @@ async function sendDraft() {
 }
 
 async function deleteDraft() {
+  await settleAutosave();
   if (state.draftBusy || !state.draft) return;
   state.draftBusy = true;
   renderDraftStatus();
@@ -1513,8 +1811,17 @@ function renderAccountsOverview() {
       ["有效索引", `${idx.active || 0} 封（主文件夹 ${account.folder}）`],
       ["正文缓存", `${idx.cached_bodies || 0} 封 · ${formatBytes(idx.cached_body_bytes || 0)}`],
       ["历史状态", idx.history_complete ? "历史已完整" : "后台渐进回填中"],
+      ["收信方式", idleLabel(account) || "定时轮询"],
       ["最近状态", account.runtime_status?.detail || "尚未检查"],
     ];
+    if (account.oauth) {
+      metricRows.splice(4, 0, [
+        "OAuth2",
+        account.oauth.authorized
+          ? `已授权${account.oauth.authorized_at ? `（${formatDate(account.oauth.authorized_at)}）` : ""}`
+          : "尚未授权，无法登录",
+      ]);
+    }
     for (const [k, v] of metricRows) {
       const cell = document.createElement("div");
       const label = document.createElement("span");
@@ -1579,8 +1886,162 @@ function renderAccountsOverview() {
     };
 
     actions.append(openBtn, testBtn, syncBtn);
+    if (account.oauth) {
+      const authBtn = document.createElement("button");
+      authBtn.type = "button";
+      authBtn.className = account.oauth.authorized ? "row-action" : "btn tonal small";
+      authBtn.textContent = account.oauth.authorized ? "重新授权" : "OAuth 授权";
+      authBtn.onclick = () => startOAuth(account);
+      actions.append(authBtn);
+      if (account.oauth.authorized) {
+        const revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "row-action danger-action";
+        revokeBtn.textContent = "撤销授权";
+        revokeBtn.onclick = async () => {
+          const confirmed = await confirmAction(
+            "撤销 OAuth 授权？",
+            `将删除服务器上保存的 ${account.name} 刷新令牌，之后需要重新授权才能收发邮件。`,
+            "撤销授权",
+            { destructive: true }
+          );
+          if (!confirmed) return;
+          try {
+            await apiPost("oauth/revoke", { account_id: account.account_id });
+            await loadOverview();
+            showSnackbar("已撤销授权", "success");
+          } catch (error) {
+            showSnackbar(error.message, "error");
+          }
+        };
+        actions.append(revokeBtn);
+      }
+    }
     card.append(head, caps, metrics, actions);
     elements.accountsGrid.append(card);
+  }
+}
+
+/* ---------- OAuth2 授权 ---------- */
+
+async function startOAuth(account) {
+  let started;
+  try {
+    started = await apiPost("oauth/start", { account_id: account.account_id });
+  } catch (error) {
+    showSnackbar(error.message, "error");
+    return;
+  }
+  const modal = $("#oauth-modal");
+  const input = $("#oauth-redirect-input");
+  const confirm = $("#oauth-modal-confirm");
+  const cancel = $("#oauth-modal-cancel");
+  const open = $("#oauth-open-link");
+  $("#oauth-modal-account").textContent = `${account.name}（${account.email || account.account_id}）`;
+  input.value = "";
+  open.onclick = () => {
+    window.open(started.auth_url, "_blank", "noopener,noreferrer");
+    input.focus();
+  };
+  await new Promise((resolve) => {
+    let cleanup = () => {};
+    const finish = () => {
+      confirm.onclick = null;
+      cancel.onclick = null;
+      open.onclick = null;
+      cleanup();
+      resolve();
+    };
+    cleanup = prepareModal(modal, finish, open);
+    cancel.onclick = finish;
+    confirm.onclick = async () => {
+      if (!input.value.trim()) {
+        showSnackbar("请粘贴授权后浏览器地址栏中的完整网址。", "error");
+        return;
+      }
+      setBusy(confirm, true, "验证中…");
+      try {
+        await apiPost("oauth/complete", {
+          account_id: account.account_id,
+          redirect_url: input.value.trim(),
+        });
+        finish();
+        await loadOverview();
+        showSnackbar(`${account.name} 授权成功`, "success");
+      } catch (error) {
+        showSnackbar(error.message, "error");
+      } finally {
+        setBusy(confirm, false);
+      }
+    };
+  });
+}
+
+/* ---------- 草稿自动保存 ---------- */
+
+const AUTOSAVE_DELAY_MS = 4000;
+
+function draftHasContent() {
+  return Boolean(
+    elements.draftTo.value.trim() ||
+      elements.draftSubject.value.trim() ||
+      elements.draftBody.value.trim()
+  );
+}
+
+function scheduleAutosave() {
+  clearTimeout(state.autosaveTimer);
+  state.autosaveTimer = setTimeout(() => void autosaveDraft(), AUTOSAVE_DELAY_MS);
+}
+
+/* 静默保存：不禁用输入框、不改写正在编辑的内容，只更新草稿版本号 */
+async function autosaveDraft() {
+  const status = state.draft?.status || "editing";
+  if (
+    state.draftBusy ||
+    state.autosavePromise ||
+    !state.draftDirty ||
+    ["sending", "sent", "cancelled"].includes(status) ||
+    !elements.draftAccount.value ||
+    (!state.draft && !draftHasContent())
+  ) {
+    return;
+  }
+  const session = state.draftSession;
+  const editCounter = state.draftEditCounter;
+  const payload = state.draft
+    ? { ...draftFormPayload(), draft_id: state.draft.draft_id, revision: state.draft.revision }
+    : { ...draftFormPayload(), ...(state.replyPrefill || {}) };
+  const request = apiPost(state.draft ? "drafts/update" : "drafts/create", payload);
+  state.autosavePromise = request;
+  try {
+    const saved = await request;
+    if (session !== state.draftSession) return;
+    state.draft = saved;
+    state.replyPrefill = null;
+    state.autosavedAt = Date.now();
+    if (state.draftEditCounter === editCounter) state.draftDirty = false;
+    elements.deleteDraft.classList.remove("hidden");
+    renderDraftStatus();
+    void loadDrafts();
+  } catch (error) {
+    if (session === state.draftSession) {
+      elements.draftStatus.textContent = "自动保存失败";
+      elements.draftStatus.title = error.message;
+    }
+  } finally {
+    state.autosavePromise = null;
+  }
+}
+
+async function settleAutosave() {
+  clearTimeout(state.autosaveTimer);
+  if (state.autosavePromise) {
+    try {
+      await state.autosavePromise;
+    } catch (_error) {
+      // 失败时由后续手动操作重新保存
+    }
   }
 }
 
@@ -1666,6 +2127,12 @@ function bindEvents() {
     if (event.key === "Enter") loadMessages(true);
   });
   elements.loadMore.addEventListener("click", () => loadMessages(false));
+  elements.unreadFilter.addEventListener("click", () => {
+    state.unreadOnly = !state.unreadOnly;
+    elements.unreadFilter.classList.toggle("active", state.unreadOnly);
+    elements.unreadFilter.setAttribute("aria-pressed", String(state.unreadOnly));
+    void loadMessages(true);
+  });
 
   elements.draftStatusFilter.addEventListener("change", () => {
     state.draftFilterStatus = elements.draftStatusFilter.value;
@@ -1720,15 +2187,17 @@ function bindEvents() {
   ].forEach((input) => {
     input.addEventListener("input", () => {
       state.draftDirty = true;
+      state.draftEditCounter += 1;
       elements.draftHeading.textContent = elements.draftSubject.value || "写新邮件";
       renderDraftStatus();
+      scheduleAutosave();
     });
   });
 }
 
 async function start() {
   try {
-    state.bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
+    state.bridge = window.AstrBotPluginView;
     if (!state.bridge) throw new Error("AstrBot Plugin View Bridge 不可用");
     const context = await state.bridge.ready();
     applyContext(context || {});
@@ -1742,6 +2211,10 @@ async function start() {
     await loadMessages(true);
     await loadDrafts();
     await newDraft({ account_id: state.accountId }, true);
+    setInterval(() => void autoRefreshMessages(), 60000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) void autoRefreshMessages();
+    });
   } catch (error) {
     elements.runtimeState.textContent = "页面初始化失败";
     elements.runtimeState.className = "connection offline";

@@ -5,7 +5,7 @@
     "desc": "面向 AstrBot 的个人多邮箱工作台：支持多账户 IMAP/SMTP 收发、账户级代理、SQLite 本地索引、附件收发、新邮件监控与人格转述、LLM 安全草稿二次确认，以及适配手机的 WebUI 邮件中心"
   },
   "views": {
-    "mailbox": {
+    "dashboard": {
       "title": "邮件中心",
       "description": "多邮箱收发、文件夹管理、附件下载与上传、草稿编辑与 Agent 草稿审核。"
     }

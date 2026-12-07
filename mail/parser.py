@@ -119,6 +119,56 @@ def extract_text_body(message: Message) -> tuple[str, bool]:
     return re.sub(r"\r\n?", "\n", body).strip(), has_attachments
 
 
+# 超过此长度的 HTML 正文不提供排版视图，只显示纯文本
+HTML_BODY_MAX_CHARS = 512 * 1024
+
+_HTML_DROP_BLOCKS = re.compile(
+    r"<(script|iframe|frame|frameset|object|embed|applet|noscript|template)\b[^>]*>.*?</\1\s*>",
+    re.I | re.S,
+)
+_HTML_DROP_TAGS = re.compile(
+    r"<(?:script|iframe|frame|frameset|object|embed|applet|base|link|meta|form|input"
+    r"|button|textarea|select)\b[^>]*>",
+    re.I,
+)
+_HTML_EVENT_ATTRS = re.compile(
+    r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I
+)
+_HTML_SCRIPT_URLS = re.compile(
+    r"""(\s(?:href|src|action|formaction|background|xlink:href)\s*=\s*["']?)\s*"""
+    r"""(?:javascript|vbscript|data:text/html)[^"'\s>]*""",
+    re.I,
+)
+
+
+def sanitize_email_html(html: str) -> str:
+    """移除脚本、内嵌框架、自动跳转、表单与事件属性。
+
+    这只是第二道防线：前端还会把 HTML 放进禁止脚本的沙箱 iframe，并用 CSP 拦截远程资源。
+    """
+    text = str(html or "")
+    if not text.strip() or len(text) > HTML_BODY_MAX_CHARS:
+        return ""
+    text = _HTML_DROP_BLOCKS.sub("", text)
+    text = _HTML_DROP_TAGS.sub("", text)
+    text = _HTML_EVENT_ATTRS.sub("", text)
+    text = _HTML_SCRIPT_URLS.sub(r"\1#", text)
+    return text.strip()
+
+
+def extract_html_body(message: Message) -> str:
+    """返回第一个非附件 text/html 段的 HTML（已做基础清理）。"""
+    parts = message.walk() if message.is_multipart() else [message]
+    for part in parts:
+        if part.is_multipart():
+            continue
+        if (part.get_content_disposition() or "").lower() == "attachment":
+            continue
+        if part.get_content_type().lower() == "text/html":
+            return sanitize_email_html(_part_text(part))
+    return ""
+
+
 def _format_date(value: str | None) -> tuple[str, float]:
     if not value:
         return "未知时间", 0.0
@@ -145,6 +195,9 @@ class ParsedMail:
     message_id: str
     references: str
     gmail_msgid: str = ""
+    html: str = ""
+    # None 表示本次读取没有拿到已读状态（例如只取了邮件头）
+    seen: bool | None = None
 
     def body_preview(self, limit: int) -> str:
         if limit <= 0 or len(self.body) <= limit:
@@ -171,6 +224,7 @@ def parse_mail(raw: bytes, uid: int) -> ParsedMail:
         has_attachments=has_attachments,
         message_id=str(message.get("Message-ID") or "").strip(),
         references=str(message.get("References") or "").strip(),
+        html=extract_html_body(message),
     )
 
 

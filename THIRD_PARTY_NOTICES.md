@@ -20,4 +20,4 @@
 
 ## 3. 前端资源说明
 
-- 本插件 WebUI（`views/mailbox/`）使用原生 HTML / CSS / ES Modules 实现，**未内置**任何第三方前端库或 CDN 脚本（原上游用于总结/翻译展示的 `markdown-it` 与 `DOMPurify` 已随该功能一并移除）。
+- 本插件 WebUI（`views/dashboard/`）使用原生 HTML / CSS / ES Modules 实现，**未内置**任何第三方前端库或 CDN 脚本（原上游用于总结/翻译展示的 `markdown-it` 与 `DOMPurify` 已随该功能一并移除）。

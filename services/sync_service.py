@@ -11,7 +11,17 @@ from astrbot.api import logger
 
 from ..core.accounts import account_folder, account_key
 from ..core.config import config_get, one_line, resolve_cache_retention_days, safe_int
-from ..core.constants import LOG_PREFIX
+from ..core.constants import (
+    BODY_CACHE_MAX_TOTAL_BYTES,
+    BODY_CACHE_PURGE_ON_REMOTE_DELETE,
+    FOLDER_CATALOG_REFRESH_SECONDS,
+    INDEX_INITIAL_DAYS,
+    INDEX_INITIAL_MAX_MESSAGES,
+    INDEX_RECONCILE_INTERVAL_SECONDS,
+    INDEX_SYNC_BATCH_SIZE,
+    LOG_PREFIX,
+    SECONDARY_FOLDERS_PER_POLL,
+)
 from ..mail.imap_client import (
     MailboxChangedError,
     MailNotFoundError,
@@ -50,50 +60,22 @@ class MailSyncService:
         )
 
     def initial_index_days(self) -> int:
-        return safe_int(
-            config_get(self.plugin.config, "local_index_initial_days", 90), 90, 1, 3650
-        )
+        return INDEX_INITIAL_DAYS
 
     def initial_index_limit(self) -> int:
-        return safe_int(
-            config_get(self.plugin.config, "local_index_initial_max_messages", 500),
-            500,
-            20,
-            10000,
-        )
+        return INDEX_INITIAL_MAX_MESSAGES
 
     def index_batch_limit(self) -> int:
-        return safe_int(
-            config_get(self.plugin.config, "local_index_sync_batch_size", 100),
-            100,
-            10,
-            1000,
-        )
+        return INDEX_SYNC_BATCH_SIZE
 
     def reconcile_interval_seconds(self) -> int:
-        hours = safe_int(
-            config_get(self.plugin.config, "local_index_reconcile_interval_hours", 24),
-            24,
-            1,
-            720,
-        )
-        return hours * 3600
+        return INDEX_RECONCILE_INTERVAL_SECONDS
 
     def folder_catalog_refresh_seconds(self) -> int:
-        hours = safe_int(
-            config_get(self.plugin.config, "folder_list_refresh_interval_hours", 6),
-            6,
-            1,
-            720,
-        )
-        return hours * 3600
+        return FOLDER_CATALOG_REFRESH_SECONDS
 
     def secondary_folders_per_poll(self) -> int:
-        try:
-            value = int(config_get(self.plugin.config, "secondary_folders_per_poll", 1))
-        except (TypeError, ValueError):
-            value = 1
-        return max(0, min(10, value))
+        return SECONDARY_FOLDERS_PER_POLL
 
     def body_cache_enabled(self) -> bool:
         return (
@@ -102,23 +84,13 @@ class MailSyncService:
         )
 
     def body_cache_retention_days(self) -> int:
-        return resolve_cache_retention_days(
-            self.plugin.config, legacy_key="body_cache_retention_days", default=90
-        )
+        return resolve_cache_retention_days(self.plugin.config)
 
     def body_cache_max_total_bytes(self) -> int:
-        megabytes = safe_int(
-            config_get(self.plugin.config, "body_cache_max_total_mb", 200),
-            200,
-            10,
-            10240,
-        )
-        return megabytes * 1024 * 1024
+        return BODY_CACHE_MAX_TOTAL_BYTES
 
     def purge_cached_body_on_remote_delete(self) -> bool:
-        return bool(
-            config_get(self.plugin.config, "body_cache_purge_on_remote_delete", True)
-        )
+        return BODY_CACHE_PURGE_ON_REMOTE_DELETE
 
     async def cache_mail_body(
         self,
@@ -138,6 +110,7 @@ class MailSyncService:
             int(mail.uid),
             str(mail.body or ""),
             self.body_cache_max_total_bytes(),
+            str(mail.html or ""),
         )
         await asyncio.to_thread(
             index.prune_body_cache,
@@ -203,6 +176,7 @@ class MailSyncService:
             result.remote_uids,
             result.history_before_uid,
             result.history_complete,
+            result.unseen_uids,
         )
         if result.remote_uids is not None and self.purge_cached_body_on_remote_delete():
             await asyncio.to_thread(

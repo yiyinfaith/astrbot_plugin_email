@@ -6,7 +6,9 @@ import hashlib
 import imaplib
 import quopri
 import re
+import select
 import ssl
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,8 +19,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core.constants import PLUGIN_VERSION
+from ..core.oauth import is_oauth, xoauth2_string
 from ..core.proxy import ProxyConfig, create_connection, proxy_config_from_account
-from .parser import ParsedMail, extract_text_body, parse_mail, safe_attachment_filename
+from .parser import (
+    ParsedMail,
+    extract_html_body,
+    extract_text_body,
+    parse_mail,
+    safe_attachment_filename,
+)
 
 
 @dataclass(slots=True)
@@ -38,6 +47,8 @@ class HeaderSyncResult:
     uidvalidity_changed: bool
     history_before_uid: int | None = None
     history_complete: bool | None = None
+    # 远端未读 UID 集合；None 表示本次没有取得
+    unseen_uids: set[int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +83,10 @@ class MailboxChangedError(RuntimeError):
 
 _ATTACHMENT_CHUNK_BYTES = 64 * 1024
 _SECTION_PATTERN = re.compile(r"[1-9]\d*(?:\.[1-9]\d*)*")
+# HTML 正文中 cid: 内嵌图片的内联上限（单张 / 合计，编码后字节）
+_INLINE_IMAGE_MAX_BYTES = 1024 * 1024
+_INLINE_IMAGES_MAX_TOTAL_BYTES = 3 * 1024 * 1024
+_INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"}
 
 
 @contextmanager
@@ -222,6 +237,7 @@ def _structure_parts(structure: Any, prefix: str = "") -> list[dict[str, Any]]:
         or main_type not in {"text", "multipart"}
     )
     encoding = str(structure[5] or "7bit").lower()
+    content_id = str(structure[3] or "").strip().strip("<>").strip()
     try:
         size = int(structure[6])
     except (ValueError, TypeError) as exc:
@@ -239,6 +255,7 @@ def _structure_parts(structure: Any, prefix: str = "") -> list[dict[str, Any]]:
             "transfer_encoding": encoding,
             "content_type_header": str(message["Content-Type"]),
             "is_attachment": is_attachment,
+            "content_id": content_id,
         }
     ]
 
@@ -488,7 +505,7 @@ class ImapMailbox:
         ).strip()
         password = str(self.account.get("password") or "")
         security = str(self.account.get("imap_security") or "ssl").lower()
-        if not host or not username or not password:
+        if not host or not username or (not password and not is_oauth(self.account)):
             raise ValueError("IMAP 配置不完整，请检查服务器、用户名和授权码。")
         try:
             self._open(host, port, username, password, security)
@@ -525,7 +542,15 @@ class ImapMailbox:
             self.connection.starttls(ssl_context=context)
         else:
             raise ValueError("IMAP 安全模式仅支持 ssl 或 starttls。")
-        self.connection.login(username, password)
+        if is_oauth(self.account):
+            auth_string = xoauth2_string(self.account, username, self.timeout)
+            # 首个质询为空时发送凭据；认证失败时服务器发来错误详情，按规范回空行
+            self.connection.authenticate(
+                "XOAUTH2",
+                lambda challenge: b"" if challenge else auth_string.encode(),
+            )
+        else:
+            self.connection.login(username, password)
         if "ID" not in imaplib.Commands:
             imaplib.Commands["ID"] = ("AUTH", "SELECTED")
         try:
@@ -658,6 +683,9 @@ class ImapMailbox:
                     BytesParser(policy=policy.default).parsebytes(header + raw)
                 )
             mail.body, _ = extract_text_body(body_message)
+            mail.html = self._inline_cid_images(
+                uid, extract_html_body(body_message), parts
+            )
             mail.has_attachments = any(part["is_attachment"] for part in parts)
             return mail
         payload = (
@@ -665,9 +693,9 @@ class ImapMailbox:
             "(SUBJECT FROM REPLY-TO DATE MESSAGE-ID REFERENCES)]"
         )
         query = (
-            f"(X-GM-MSGID {payload})"
+            f"(FLAGS X-GM-MSGID {payload})"
             if self._supports_gmail_msgid()
-            else f"({payload})"
+            else f"(FLAGS {payload})"
         )
         status, data = self.conn.uid("fetch", str(uid), query)
         if status != "OK" or not data:
@@ -685,25 +713,81 @@ class ImapMailbox:
         if raw is None:
             raise MailNotFoundError(f"IMAP UID {uid} 不存在或已无法读取。")
         mail = parse_mail(raw, uid)
-        if self._supports_gmail_msgid():
-            metadata = b" ".join(
-                entry[0]
-                if isinstance(entry, tuple) and isinstance(entry[0], bytes)
-                else entry
-                for entry in data
-                if (
-                    isinstance(entry, bytes)
-                    or (
-                        isinstance(entry, tuple)
-                        and entry
-                        and isinstance(entry[0], bytes)
-                    )
+        # 只取了邮件头，HTML 段并不存在
+        mail.html = ""
+        metadata = b" ".join(
+            entry[0]
+            if isinstance(entry, tuple) and isinstance(entry[0], bytes)
+            else entry
+            for entry in data
+            if (
+                isinstance(entry, bytes)
+                or (
+                    isinstance(entry, tuple)
+                    and entry
+                    and isinstance(entry[0], bytes)
                 )
             )
+        )
+        flags_match = re.search(rb"\bFLAGS\s+\(([^)]*)\)", metadata, flags=re.I)
+        if flags_match:
+            mail.seen = rb"\seen" in flags_match.group(1).lower().split()
+        if self._supports_gmail_msgid():
             match = re.search(rb"\bX-GM-MSGID\s+(\d+)\b", metadata, flags=re.I)
             if match:
                 mail.gmail_msgid = match.group(1).decode("ascii")
         return mail
+
+    def _inline_cid_images(
+        self, uid: int, html: str, parts: list[dict[str, Any]]
+    ) -> str:
+        """把 HTML 中引用的 cid: 内嵌图片换成 data: URI（有大小上限，失败则保持原样）。"""
+        if not html or "cid:" not in html.lower():
+            return html
+        budget = _INLINE_IMAGES_MAX_TOTAL_BYTES
+        for part in parts:
+            cid = part.get("content_id") or ""
+            content_type = part["content_type"]
+            if (
+                not cid
+                or content_type not in _INLINE_IMAGE_TYPES
+                or part["encoded_size_bytes"] > min(_INLINE_IMAGE_MAX_BYTES, budget)
+            ):
+                continue
+            pattern = re.compile(r"cid:" + re.escape(cid) + r"(?=[\"'\s)>])", re.I)
+            if not pattern.search(html):
+                continue
+            try:
+                decoder = _TransferDecoder(part["transfer_encoding"])
+                raw = bytearray()
+                for chunk in self.iter_section(
+                    uid, part["part_id"], part["encoded_size_bytes"]
+                ):
+                    raw.extend(decoder.feed(chunk))
+                raw.extend(decoder.feed(b"", final=True))
+            except Exception:
+                continue
+            budget -= part["encoded_size_bytes"]
+            data_uri = (
+                f"data:{content_type};base64,"
+                + base64.b64encode(bytes(raw)).decode("ascii")
+            )
+            html = pattern.sub(lambda _m, uri=data_uri: uri, html)
+        return html
+
+    def set_seen(self, uids: list[int], seen: bool) -> None:
+        """设置或清除已读（Seen）标记，需以可写模式打开文件夹。"""
+        wanted = sorted({int(uid) for uid in uids if int(uid) > 0})
+        if not wanted:
+            return
+        status, _ = self.conn.uid(
+            "STORE",
+            ",".join(str(uid) for uid in wanted),
+            "+FLAGS.SILENT" if seen else "-FLAGS.SILENT",
+            r"(\Seen)",
+        )
+        if status != "OK":
+            raise RuntimeError("IMAP 服务器拒绝修改已读状态。")
 
     def fetch_structure(self, uid: int) -> list[dict[str, Any]]:
         if int(uid) <= 0:
@@ -996,6 +1080,10 @@ def sync_headers(
                 continue
         mailbox.apply_attachment_flags(headers)
         remote_uids = set(mailbox.search_uids("ALL")) if reconcile_all else None
+        try:
+            unseen_uids: set[int] | None = set(mailbox.search_uids("UNSEEN"))
+        except Exception:
+            unseen_uids = None
         return HeaderSyncResult(
             uidvalidity=current_uidvalidity,
             uidnext=uidnext,
@@ -1005,6 +1093,7 @@ def sync_headers(
             uidvalidity_changed=changed,
             history_before_uid=history_before_uid,
             history_complete=history_complete,
+            unseen_uids=unseen_uids,
         )
 
 
@@ -1141,6 +1230,105 @@ def download_attachment(
         if created:
             destination.unlink(missing_ok=True)
         raise
+
+
+def set_seen_flags(
+    account: dict[str, Any],
+    folder: str,
+    uids: list[int],
+    expected_uidvalidity: int | None,
+    seen: bool,
+    timeout: int = 20,
+) -> None:
+    with ImapMailbox(
+        account, timeout, folder=_validate_folder_name(folder), readonly=False
+    ) as mailbox:
+        mailbox.ensure_uidvalidity(expected_uidvalidity)
+        mailbox.set_seen(uids, seen)
+
+
+def supports_idle(connection: Any) -> bool:
+    capabilities = {
+        item.decode("ascii", errors="ignore").upper()
+        if isinstance(item, bytes)
+        else str(item).upper()
+        for item in getattr(connection, "capabilities", ()) or ()
+    }
+    return "IDLE" in capabilities
+
+
+_STATUS_FIELDS = re.compile(rb"\b(MESSAGES|UIDNEXT|UNSEEN)\s+(\d+)", re.I)
+
+
+def folder_status(mailbox: ImapMailbox, folder: str) -> tuple[int, int, int]:
+    """在已登录的连接上用 STATUS 读取（邮件数, UIDNEXT, 未读数），不需要重新登录。"""
+    status, data = mailbox.conn.status(_mailbox_arg(folder), "(MESSAGES UIDNEXT UNSEEN)")
+    if status != "OK" or not data:
+        raise RuntimeError("IMAP 服务器拒绝 STATUS 查询。")
+    raw = b" ".join(item for item in data if isinstance(item, bytes))
+    values = {key.upper(): int(value) for key, value in _STATUS_FIELDS.findall(raw)}
+    # 部分服务器（如 163 / Coremail）不返回 UIDNEXT，此时靠邮件数与未读数判断变化
+    if b"MESSAGES" not in values:
+        raise RuntimeError("IMAP STATUS 响应缺少邮件数。")
+    return values[b"MESSAGES"], values.get(b"UIDNEXT", 0), values.get(b"UNSEEN", 0)
+
+
+_IDLE_EVENT = re.compile(rb"^\*\s+\d+\s+(EXISTS|EXPUNGE|FETCH)\b", re.I)
+
+
+def idle_once(
+    mailbox: ImapMailbox,
+    max_seconds: float,
+    should_stop,
+) -> bool:
+    """在已选中的文件夹上执行一轮 IMAP IDLE（RFC 2177）。
+
+    返回 True 表示服务器推送了新邮件 / 删除 / 标记变化；False 表示超时或被要求停止。
+    连接异常直接抛出，由调用方重连。
+    """
+    connection = mailbox.conn
+    tag = connection._new_tag()
+    connection.send(tag + b" IDLE\r\n")
+    while True:
+        line = connection._get_line()
+        if line.startswith(b"+"):
+            break
+        if line.startswith(tag):
+            raise RuntimeError("IMAP 服务器拒绝 IDLE：" + line.decode(errors="replace")[:120])
+        if _IDLE_EVENT.match(line):
+            # 进入 IDLE 前就已有变化，结束本轮
+            connection.send(b"DONE\r\n")
+            _finish_idle(connection, tag)
+            return True
+    sock = connection.sock
+    deadline = time.monotonic() + max(1.0, float(max_seconds))
+    changed = False
+    while not changed and time.monotonic() < deadline and not should_stop():
+        pending = getattr(sock, "pending", None)
+        if not (callable(pending) and pending()):
+            readable, _, _ = select.select([sock], [], [], min(1.0, deadline - time.monotonic()))
+            if not readable:
+                continue
+        line = connection._get_line()
+        if _IDLE_EVENT.match(line):
+            changed = True
+        elif line.upper().startswith(b"* BYE"):
+            raise imaplib.IMAP4.abort("IMAP 服务器断开了 IDLE 连接。")
+    connection.send(b"DONE\r\n")
+    return _finish_idle(connection, tag) or changed
+
+
+def _finish_idle(connection: Any, tag: bytes) -> bool:
+    changed = False
+    while True:
+        line = connection._get_line()
+        if line.startswith(tag):
+            connection.tagged_commands.pop(tag, None)
+            if b" OK" not in line[: len(tag) + 4].upper():
+                raise RuntimeError("IMAP IDLE 结束时服务器返回错误。")
+            return changed
+        if _IDLE_EVENT.match(line):
+            changed = True
 
 
 def test_imap(account: dict[str, Any], timeout: int = 20) -> None:

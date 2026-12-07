@@ -21,10 +21,11 @@ from ..core.accounts import (
     validate_account,
 )
 from ..core.config import config_get, one_line, optional_max_tokens, safe_int
-from ..core.constants import LOG_PREFIX, PLUGIN_NAME
+from ..core.constants import IDLE_SAFETY_POLL_SECONDS, LOG_PREFIX, PLUGIN_NAME
 from ..core.prompts import get_prompt, render_prompt
 from ..mail.imap_client import fetch_after_uid, get_max_uid
 from ..mail.parser import ParsedMail
+from .idle_service import ImapIdleWatcher, make_change_callback
 
 
 def _build_conversation_message(role: str, text: str) -> Any:
@@ -48,6 +49,73 @@ class MailNotificationService:
 
     def __init__(self, plugin: Any) -> None:
         self.plugin = plugin
+        self.idle_watcher: ImapIdleWatcher | None = None
+        self._idle_triggered: set[str] = set()
+        self._wake = asyncio.Event()
+        self._last_poll: dict[str, float] = {}
+        self._idle_restart_task: asyncio.Task | None = None
+
+    # ---------- IMAP IDLE ----------
+
+    def idle_enabled(self) -> bool:
+        return bool(config_get(self.plugin.config, "imap_idle_enabled", True))
+
+    @staticmethod
+    def _wants_polling(account: dict[str, Any]) -> bool:
+        if not account.get("enabled", True):
+            return False
+        return bool(
+            account.get("receive_enabled", True) or account.get("query_enabled", True)
+        )
+
+    def start_idle(self) -> None:
+        if not self.idle_enabled() or self.idle_watcher is not None:
+            return
+        accounts = [
+            item for item in all_accounts(self.plugin.config) if self._wants_polling(item)
+        ]
+        if not accounts:
+            return
+        self.idle_watcher = ImapIdleWatcher(
+            self.plugin.sync_service.timeout(),
+            make_change_callback(
+                asyncio.get_running_loop(), self._idle_triggered, self._wake
+            ),
+            self.poll_interval,
+        )
+        self.idle_watcher.start(accounts)
+
+    async def stop_idle(self) -> None:
+        watcher, self.idle_watcher = self.idle_watcher, None
+        if watcher is not None:
+            await asyncio.to_thread(watcher.stop)
+
+    def restart_idle(self) -> None:
+        """账户授权等状态变化后重建 IDLE 连接（不阻塞调用方）。"""
+
+        async def _restart() -> None:
+            await self.stop_idle()
+            if not self.plugin._stop_event.is_set():
+                self.start_idle()
+
+        if self._idle_restart_task is None or self._idle_restart_task.done():
+            self._idle_restart_task = asyncio.create_task(_restart())
+
+    def idle_state(self, aid: str) -> dict[str, Any]:
+        if not self.idle_enabled():
+            return {"state": "disabled"}
+        if self.idle_watcher is None:
+            return {"state": "off"}
+        return self.idle_watcher.state(aid)
+
+    def _poll_due(self, aid: str, triggered: set[str], now: float) -> bool:
+        if aid in triggered:
+            return True
+        watcher = self.idle_watcher
+        if watcher is None or not watcher.healthy(aid):
+            return True
+        # IDLE 正常时只做低频兜底检查
+        return now - self._last_poll.get(aid, 0.0) >= IDLE_SAFETY_POLL_SECONDS
 
     def notification_mode(self) -> str:
         mode = one_line(
@@ -440,6 +508,7 @@ class MailNotificationService:
         mail: ParsedMail,
         owner_umo: str,
         prompt: str,
+        count: int = 1,
     ) -> None:
         cron_manager = self._cron_manager()
         if cron_manager is None:
@@ -453,7 +522,11 @@ class MailNotificationService:
         run_at = datetime.now().astimezone() + timedelta(seconds=delay)
         note = render_prompt("cron_narration_note", narration_prompt=prompt)
         await cron_manager.add_active_job(
-            name=f"邮件转述 {account_key(account)} UID {mail.uid}",
+            name=(
+                f"邮件转述 {account_key(account)} UID {mail.uid}"
+                if count <= 1
+                else f"邮件摘要 {account_key(account)} {count} 封"
+            ),
             cron_expression=None,
             payload={
                 "session": owner_umo,
@@ -465,7 +538,11 @@ class MailNotificationService:
                     "uid": int(mail.uid),
                 },
             },
-            description=f"转述 {account_display_name(account)} 的新邮件",
+            description=(
+                f"转述 {account_display_name(account)} 的新邮件"
+                if count <= 1
+                else f"汇总 {account_display_name(account)} 的 {count} 封新邮件"
+            ),
             # run_at 已带时区偏移；无 IANA 名称时交给 AstrBot 使用系统时区
             timezone=str(getattr(run_at.tzinfo, "key", "") or "") or None,
             enabled=True,
@@ -492,6 +569,9 @@ class MailNotificationService:
         if mode == "cron":
             await self.schedule_narration(account, mail, owner_umo, prompt)
             return
+        await self._deliver_narration(owner_umo, prompt)
+
+    async def _deliver_narration(self, owner_umo: str, prompt: str) -> None:
         narration = await self.generate_narration(owner_umo, prompt)
         sent = await self.plugin.context.send_message(
             owner_umo, MessageChain([Plain(narration)])
@@ -508,6 +588,70 @@ class MailNotificationService:
                     one_line(owner_umo, 120),
                     one_line(exc, 180),
                 )
+
+    def poll_interval(self) -> int:
+        return safe_int(
+            config_get(self.plugin.config, "poll_interval_seconds", 60), 60, 30, 86400
+        )
+
+    def merge_threshold(self) -> int:
+        return safe_int(
+            config_get(self.plugin.config, "notification_merge_threshold", 3), 3, 0, 100
+        )
+
+    def render_digest_prompt(
+        self, account: dict[str, Any], mails: list[ParsedMail]
+    ) -> str:
+        per_mail = max(200, self.narration_body_limit() // max(1, len(mails)))
+        blocks = []
+        for number, mail in enumerate(mails, 1):
+            sender = mail.from_name.strip()
+            if mail.from_addr:
+                sender = f"{sender} <{mail.from_addr}>" if sender else mail.from_addr
+            blocks.append(
+                f"[{number}] 发件人：{sender or '未知发件人'}\n"
+                f"时间：{mail.date or '未知时间'}\n"
+                f"主题：{mail.subject or '(无主题)'}\n"
+                f"附件：{'有' if mail.has_attachments else '无'}\n"
+                f"正文摘录：{mail.body_preview(per_mail) or '（无可显示正文）'}"
+            )
+        return render_prompt(
+            "digest_narration",
+            account_name=account_display_name(account),
+            count=str(len(mails)),
+            mail_list="\n\n".join(blocks),
+        )
+
+    async def send_digest_notification(
+        self, account: dict[str, Any], mails: list[ParsedMail]
+    ) -> None:
+        mode = self.notification_mode()
+        owner_umo = self.resolve_notification_umo(account)
+        if mode == "title":
+            name = account_display_name(account)
+            lines = [f"📧 [{name}] 收到 {len(mails)} 封新邮件："]
+            for number, mail in enumerate(mails[:10], 1):
+                sender = one_line(mail.from_name or mail.from_addr or "未知发件人", 60)
+                lines.append(
+                    f"{number}. {one_line(mail.subject or '(无主题)', 120)} — {sender}"
+                )
+            if len(mails) > 10:
+                lines.append(f"……另有 {len(mails) - 10} 封")
+            uids = [mail.uid for mail in mails]
+            lines.append(
+                f"account_id: {account_key(account)} | uid: {min(uids)}-{max(uids)}"
+            )
+            sent = await self.plugin.context.send_message(
+                owner_umo, MessageChain([Plain("\n".join(lines))])
+            )
+            if sent is False:
+                raise RuntimeError(f"AstrBot 未找到目标平台，会话 {owner_umo} 未发送。")
+            return
+        prompt = self.render_digest_prompt(account, mails)
+        if mode == "cron":
+            await self.schedule_narration(account, mails[-1], owner_umo, prompt, count=len(mails))
+            return
+        await self._deliver_narration(owner_umo, prompt)
 
     async def check_account(self, account: dict[str, Any]) -> tuple[int, bool]:
         validation_error = validate_account(
@@ -561,6 +705,10 @@ class MailNotificationService:
                 self.fetch_limit(),
                 self.plugin.sync_service.timeout(),
             )
+            threshold = self.merge_threshold()
+            parsed = [item for item in items if item.mail is not None]
+            if threshold and len(parsed) >= threshold:
+                return await self._notify_digest(account, items, cursor_key)
             sent = 0
             for item in items:
                 if item.mail is None:
@@ -580,21 +728,7 @@ class MailNotificationService:
                     item.uid,
                     one_line(item.mail.subject or "(无主题)", 100),
                 )
-                if self.plugin._mail_index is not None:
-                    state = await asyncio.to_thread(
-                        self.plugin._mail_index.get_state, aid, account_folder(account)
-                    )
-                    if state is not None:
-                        await asyncio.to_thread(
-                            self.plugin._mail_index.upsert_header,
-                            aid,
-                            account_folder(account),
-                            state.uidvalidity,
-                            item.mail,
-                        )
-                        await self.plugin.sync_service.cache_mail_body(
-                            account, state.uidvalidity, item.mail
-                        )
+                await self._index_new_mail(account, item.mail)
                 notification_status = self.plugin._status.setdefault(aid, {})
                 try:
                     await self.send_mail_notification(account, item.mail)
@@ -621,6 +755,73 @@ class MailNotificationService:
                 detail=f"检查完成，新邮件 {sent} 封",
             )
             return sent, False
+
+    async def _index_new_mail(self, account: dict[str, Any], mail: ParsedMail) -> None:
+        if self.plugin._mail_index is None:
+            return
+        aid = account_key(account)
+        state = await asyncio.to_thread(
+            self.plugin._mail_index.get_state, aid, account_folder(account)
+        )
+        if state is None:
+            return
+        await asyncio.to_thread(
+            self.plugin._mail_index.upsert_header,
+            aid,
+            account_folder(account),
+            state.uidvalidity,
+            mail,
+        )
+        await self.plugin.sync_service.cache_mail_body(account, state.uidvalidity, mail)
+
+    async def _notify_digest(
+        self, account: dict[str, Any], items: list[Any], cursor_key: str
+    ) -> tuple[int, bool]:
+        """一次检查到多封新邮件时合并为一条摘要通知。"""
+        aid = account_key(account)
+        mails = [item.mail for item in items if item.mail is not None]
+        for item in items:
+            if item.mail is None:
+                logger.warning(
+                    "%s 跳过无法解析的邮件 account=%s uid=%s error=%s",
+                    LOG_PREFIX,
+                    aid,
+                    item.uid,
+                    one_line(item.error, 160),
+                )
+        for mail in mails:
+            await self._index_new_mail(account, mail)
+        logger.info(
+            "%s 收到 %s 封新邮件，合并为一条通知 account=%s uids=%s-%s",
+            LOG_PREFIX,
+            len(mails),
+            aid,
+            mails[0].uid,
+            mails[-1].uid,
+        )
+        notification_status = self.plugin._status.setdefault(aid, {})
+        try:
+            await self.send_digest_notification(account, mails)
+        except Exception as exc:
+            notification_status["notification_failed"] = (
+                notification_status.get("notification_failed", 0) + 1
+            )
+            notification_status["last_notification_error_type"] = type(exc).__name__
+            raise
+        outcome = (
+            "notification_scheduled"
+            if self.notification_mode() == "cron"
+            else "notification_delivered"
+        )
+        notification_status[outcome] = notification_status.get(outcome, 0) + 1
+        notification_status["last_notification_at"] = time.time()
+        await self.plugin.put_kv_data(cursor_key, max(int(item.uid) for item in items))
+        self.plugin._record_status(
+            account,
+            ok=not bool(self.plugin._index_warnings.get(aid)),
+            detail=f"检查完成，新邮件 {len(mails)} 封（已合并通知）",
+        )
+        return len(mails), False
 
     async def poll_account(self, account: dict[str, Any]) -> None:
         aid = account_key(account)
@@ -679,17 +880,25 @@ class MailNotificationService:
             return
         except asyncio.TimeoutError:
             pass
+        try:
+            self.start_idle()
+        except Exception as exc:
+            logger.warning("%s IMAP IDLE 启动失败，使用定时轮询: %s", LOG_PREFIX, one_line(exc))
         while not self.plugin._stop_event.is_set():
+            # 先清除唤醒信号再取走触发集合，轮询期间到达的推送会让下一轮立即开始
+            self._wake.clear()
+            triggered = set(self._idle_triggered)
+            self._idle_triggered.clear()
             for account in all_accounts(self.plugin.config):
                 if self.plugin._stop_event.is_set():
                     break
-                if not account.get("enabled", True):
+                if not self._wants_polling(account):
                     continue
-                if not account.get("receive_enabled", True) and not account.get(
-                    "query_enabled", True
-                ):
+                aid = account_key(account)
+                if not self._poll_due(aid, triggered, time.time()):
                     continue
                 await self.poll_account(account)
+                self._last_poll[aid] = time.time()
             if self.plugin._mail_index is not None:
                 try:
                     await asyncio.to_thread(self.plugin._attachment_store().prune)
@@ -704,6 +913,6 @@ class MailNotificationService:
                 86400,
             )
             try:
-                await asyncio.wait_for(self.plugin._stop_event.wait(), timeout=interval)
+                await asyncio.wait_for(self._wake.wait(), timeout=interval)
             except asyncio.TimeoutError:
                 continue

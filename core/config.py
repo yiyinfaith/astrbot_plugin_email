@@ -11,7 +11,9 @@ CONFIG_SECTIONS: dict[str, str] = {
     "max_fetch_per_check": "general_settings",
     "max_query_results": "general_settings",
     "detail_body_max_chars": "general_settings",
+    "imap_idle_enabled": "general_settings",
     "notification_mode": "notification_settings",
+    "notification_merge_threshold": "notification_settings",
     "narration_provider_id": "notification_settings",
     "llm_write_official_history": "notification_settings",
     "official_history_placeholder": "notification_settings",
@@ -29,28 +31,9 @@ CONFIG_SECTIONS: dict[str, str] = {
     "attachment_cache_max_total_mb": "storage_settings",
 }
 
-# 已内置默认值的底层存储调度参数及合并前的旧键名，保留对已有配置 JSON 的兼容读取
-LEGACY_STORAGE_KEYS: frozenset[str] = frozenset(
-    {
-        "local_index_initial_days",
-        "local_index_initial_max_messages",
-        "local_index_sync_batch_size",
-        "local_index_reconcile_interval_hours",
-        "secondary_folders_per_poll",
-        "folder_list_refresh_interval_hours",
-        "body_cache_retention_days",
-        "body_cache_max_total_mb",
-        "attachment_retention_days",
-        "body_cache_purge_on_remote_delete",
-    }
-)
-
-
 def config_get(config: Any, key: str, default: Any = None) -> Any:
     """从分组配置结构中安全读取配置项。"""
     section_name = CONFIG_SECTIONS.get(key)
-    if section_name is None and key in LEGACY_STORAGE_KEYS:
-        section_name = "storage_settings"
     getter = getattr(config, "get", None)
     if section_name:
         if not callable(getter):
@@ -64,18 +47,9 @@ def config_get(config: Any, key: str, default: Any = None) -> Any:
     return default
 
 
-def resolve_cache_retention_days(
-    config: Any, *, legacy_key: str | None = None, default: int = 90
-) -> int:
-    """读取统一的本地缓存保留天数，未配置时回退至旧版正文/附件保留天数。"""
-    unified = config_get(config, "cache_retention_days", None)
-    if unified is not None:
-        return safe_int(unified, default, 1, 3650)
-    if legacy_key:
-        legacy_value = config_get(config, legacy_key, None)
-        if legacy_value is not None:
-            return safe_int(legacy_value, default, 1, 3650)
-    return default
+def resolve_cache_retention_days(config: Any, default: int = 90) -> int:
+    """读取本地缓存（正文与附件）保留天数。"""
+    return safe_int(config_get(config, "cache_retention_days", default), default, 1, 3650)
 
 
 def safe_int(value: Any, default: int, minimum: int = 1, maximum: int = 86400) -> int:

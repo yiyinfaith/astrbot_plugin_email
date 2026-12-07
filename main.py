@@ -29,6 +29,7 @@ from .core.constants import (
     LOG_PREFIX,
     PLUGIN_NAME,
 )
+from .core.oauth import TOKEN_STORE
 from .core.prompts import get_prompt
 from .handlers.commands import EmailCommandHandler
 from .handlers.llm_tools import EmailLlmToolHandler
@@ -77,10 +78,19 @@ class EmailCenterPlugin(Star):
 
     async def initialize(self) -> None:
         self._stop_event.clear()
-        if config_get(self.config, "local_index_enabled", True):
+        try:
+            self.data_dir = self._resolve_data_dir()
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            TOKEN_STORE.configure(self.data_dir)
+        except Exception as exc:
+            self.data_dir = None
+            logger.warning(
+                "%s 插件数据目录不可用，本地索引与 OAuth 授权将无法使用: %s",
+                LOG_PREFIX,
+                one_line(exc, 180),
+            )
+        if self.data_dir is not None and config_get(self.config, "local_index_enabled", True):
             try:
-                self.data_dir = self._resolve_data_dir()
-                self.data_dir.mkdir(parents=True, exist_ok=True)
                 self._mail_index = MailHeaderIndex(self.data_dir / "mail_headers.db")
                 await asyncio.to_thread(self._mail_index.initialize)
                 interrupted = await asyncio.to_thread(
@@ -128,6 +138,7 @@ class EmailCenterPlugin(Star):
 
     async def terminate(self) -> None:
         self._stop_event.set()
+        await self.notification_service.stop_idle()
         if self._poll_task and not self._poll_task.done():
             self._poll_task.cancel()
             try:
@@ -171,9 +182,7 @@ class EmailCenterPlugin(Star):
                 )
                 * 1024
                 * 1024,
-                retention_days=resolve_cache_retention_days(
-                    self.config, legacy_key="attachment_retention_days", default=90
-                ),
+                retention_days=resolve_cache_retention_days(self.config),
             )
         return self._attachments
 
@@ -270,6 +279,7 @@ class EmailCenterPlugin(Star):
         uid: int = 0,
         folder: str = "",
         attachment_id: str = "",
+        keyword: str = "",
     ) -> str:
         return await self.tool_handler.read_email(
             event,
@@ -280,6 +290,7 @@ class EmailCenterPlugin(Star):
             uid=uid,
             folder=folder,
             attachment_id=attachment_id,
+            keyword=keyword,
         )
 
     @_email_llm_tool(EMAIL_SEND_TOOL, "send_email_description")

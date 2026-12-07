@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from ..core.constants import BODY_FORMAT_VERSION
 from ..mail.parser import ParsedMail
 from .db_version import MailDatabaseVersion
 from .draft_store import DraftStoreMixin
@@ -110,6 +111,7 @@ class MailHeaderIndex(DraftStoreMixin):
                     references_text TEXT NOT NULL DEFAULT '',
                     remote_state TEXT NOT NULL DEFAULT 'active',
                     last_seen_at REAL NOT NULL DEFAULT 0,
+                    seen INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY (account_id, folder, uidvalidity, uid),
                     FOREIGN KEY (account_id, message_key)
                         REFERENCES mail_messages (account_id, message_key)
@@ -124,6 +126,8 @@ class MailHeaderIndex(DraftStoreMixin):
                     account_id TEXT NOT NULL,
                     message_key TEXT NOT NULL,
                     body_text TEXT NOT NULL DEFAULT '',
+                    html_text TEXT NOT NULL DEFAULT '',
+                    format_version INTEGER NOT NULL DEFAULT 0,
                     content_hash TEXT NOT NULL DEFAULT '',
                     size_bytes INTEGER NOT NULL DEFAULT 0,
                     truncated INTEGER NOT NULL DEFAULT 0,
@@ -420,6 +424,7 @@ class MailHeaderIndex(DraftStoreMixin):
         remote_uids: set[int] | None = None,
         history_before_uid: int | None = None,
         history_complete: bool | None = None,
+        unseen_uids: set[int] | None = None,
     ) -> IndexApplyResult:
         now = time.time()
         header_changes = 0
@@ -567,6 +572,19 @@ class MailHeaderIndex(DraftStoreMixin):
                     """,
                     header_values,
                 )
+                seen_values = [
+                    (1 if mail.seen else 0, account_id, folder, int(uidvalidity), int(mail.uid))
+                    for mail in headers
+                    if mail.seen is not None
+                ]
+                if seen_values:
+                    connection.executemany(
+                        """
+                        UPDATE mail_headers SET seen = ?
+                        WHERE account_id = ? AND folder = ? AND uidvalidity = ? AND uid = ?
+                        """,
+                        seen_values,
+                    )
                 if content_changed_message_keys:
                     placeholders = ",".join(
                         "?" for _ in content_changed_message_keys
@@ -581,6 +599,29 @@ class MailHeaderIndex(DraftStoreMixin):
                         WHERE account_id = ? AND message_key IN ({placeholders})
                         """,
                         parameters,
+                    )
+
+            if unseen_uids is not None:
+                rows = connection.execute(
+                    """
+                    SELECT uid, seen FROM mail_headers
+                    WHERE account_id = ? AND folder = ? AND uidvalidity = ?
+                    """,
+                    (account_id, folder, int(uidvalidity)),
+                ).fetchall()
+                seen_updates = [
+                    (target, account_id, folder, int(uidvalidity), int(row["uid"]))
+                    for row in rows
+                    for target in [0 if int(row["uid"]) in unseen_uids else 1]
+                    if int(row["seen"]) != target
+                ]
+                if seen_updates:
+                    connection.executemany(
+                        """
+                        UPDATE mail_headers SET seen = ?
+                        WHERE account_id = ? AND folder = ? AND uidvalidity = ? AND uid = ?
+                        """,
+                        seen_updates,
                     )
 
             if remote_uids is not None:
@@ -643,6 +684,21 @@ class MailHeaderIndex(DraftStoreMixin):
             [mail],
         )
 
+    def set_seen(
+        self, account_id: str, folder: str, uidvalidity: int, uids: list[int], seen: bool
+    ) -> None:
+        with self._connection() as connection:
+            connection.executemany(
+                """
+                UPDATE mail_headers SET seen = ?
+                WHERE account_id = ? AND folder = ? AND uidvalidity = ? AND uid = ?
+                """,
+                [
+                    (1 if seen else 0, account_id, folder, int(uidvalidity), int(uid))
+                    for uid in uids
+                ],
+            )
+
     def mark_remote_missing(
         self, account_id: str, folder: str, uidvalidity: int, uid: int
     ) -> None:
@@ -664,10 +720,12 @@ class MailHeaderIndex(DraftStoreMixin):
         uid: int,
         body_text: str,
         max_total_bytes: int,
+        html_text: str = "",
     ) -> CachedMailBody:
         original = str(body_text or "")
+        html = str(html_text or "")
         content_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()
-        size_bytes = len(original.encode("utf-8"))
+        size_bytes = len(original.encode("utf-8")) + len(html.encode("utf-8"))
         budget = max(0, int(max_total_bytes))
         now = time.time()
         with self._connection() as connection:
@@ -697,16 +755,19 @@ class MailHeaderIndex(DraftStoreMixin):
                     size_bytes,
                     False,
                     now,
+                    html,
                 )
             connection.execute(
                 """
                 INSERT INTO mail_bodies (
-                    account_id, message_key, body_text,
+                    account_id, message_key, body_text, html_text, format_version,
                     content_hash, size_bytes, truncated,
                     fetched_at, last_accessed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_id, message_key) DO UPDATE SET
                     body_text = excluded.body_text,
+                    html_text = excluded.html_text,
+                    format_version = excluded.format_version,
                     content_hash = excluded.content_hash,
                     size_bytes = excluded.size_bytes,
                     truncated = excluded.truncated,
@@ -717,6 +778,8 @@ class MailHeaderIndex(DraftStoreMixin):
                     account_id,
                     message_key,
                     original,
+                    html,
+                    BODY_FORMAT_VERSION,
                     content_hash,
                     size_bytes,
                     0,
@@ -753,6 +816,7 @@ class MailHeaderIndex(DraftStoreMixin):
             size_bytes,
             False,
             now,
+            html,
         )
 
     def get_cached_body(
@@ -770,8 +834,9 @@ class MailHeaderIndex(DraftStoreMixin):
                   AND headers.uidvalidity = ? AND headers.uid = ?
                   AND headers.remote_state = 'active'
                   AND bodies.truncated = 0
+                  AND bodies.format_version = ?
                 """,
-                (account_id, folder, int(uidvalidity), int(uid)),
+                (account_id, folder, int(uidvalidity), int(uid), BODY_FORMAT_VERSION),
             ).fetchone()
             if row is not None:
                 connection.execute(
@@ -793,6 +858,7 @@ class MailHeaderIndex(DraftStoreMixin):
             size_bytes=int(row["size_bytes"]),
             truncated=bool(row["truncated"]),
             fetched_at=float(row["fetched_at"]),
+            html_text=str(row["html_text"]),
         )
 
     def get_header(
@@ -811,7 +877,9 @@ class MailHeaderIndex(DraftStoreMixin):
             row = connection.execute(
                 f"""
                 SELECT headers.*,
-                       CASE WHEN bodies.message_key IS NULL THEN 0 ELSE 1 END AS body_cached,
+                       CASE WHEN bodies.message_key IS NULL
+                            OR bodies.format_version != {BODY_FORMAT_VERSION}
+                            THEN 0 ELSE 1 END AS body_cached,
                        COALESCE(bodies.truncated, 0) AS body_truncated,
                        COALESCE(bodies.fetched_at, 0) AS body_fetched_at
                 FROM mail_headers AS headers
@@ -931,6 +999,7 @@ class MailHeaderIndex(DraftStoreMixin):
             has_attachments=bool(row["has_attachments"]),
             message_id=str(row["message_id"]),
             references=str(row["references_text"]),
+            seen=bool(row["seen"]),
         )
 
     def query_since(
@@ -1004,6 +1073,8 @@ class MailHeaderIndex(DraftStoreMixin):
             body_cached=bool(row["body_cached"]),
             body_truncated=bool(row["body_truncated"]),
             body_fetched_at=float(row["body_fetched_at"]),
+            seen=bool(row["seen"]),
+            snippet=str(row["body_snippet"]) if "body_snippet" in row.keys() else "",
         )
 
     def list_headers_page(
@@ -1016,6 +1087,7 @@ class MailHeaderIndex(DraftStoreMixin):
         since_ts: float | None = None,
         before_date_ts: float | None = None,
         before_uid: int | None = None,
+        unread_only: bool = False,
     ) -> tuple[list[IndexedMailHeader], bool]:
         state = self.get_state(account_id, folder)
         if state is None:
@@ -1028,7 +1100,9 @@ class MailHeaderIndex(DraftStoreMixin):
             "headers.remote_state = 'active'",
         ]
         params: list[object] = [account_id, folder, state.uidvalidity]
-        normalized_keyword = str(keyword or "").strip()
+        normalized_keyword = str(keyword or "").strip()[:200]
+        snippet_select = "'' AS body_snippet"
+        snippet_params: list[object] = []
         if normalized_keyword:
             escaped = (
                 normalized_keyword.replace("\\", "\\\\")
@@ -1036,12 +1110,25 @@ class MailHeaderIndex(DraftStoreMixin):
                 .replace("_", "\\_")
             )
             pattern = f"%{escaped}%"
+            # 同时搜索已缓存的正文（全文检索），命中正文时返回关键字附近的片段
             clauses.append(
                 "(headers.subject LIKE ? ESCAPE '\\' "
                 "OR headers.from_name LIKE ? ESCAPE '\\' "
-                "OR headers.from_addr LIKE ? ESCAPE '\\')"
+                "OR headers.from_addr LIKE ? ESCAPE '\\' "
+                f"OR (bodies.format_version = {BODY_FORMAT_VERSION} "
+                "AND bodies.body_text LIKE ? ESCAPE '\\'))"
             )
-            params.extend([pattern, pattern, pattern])
+            params.extend([pattern, pattern, pattern, pattern])
+            snippet_select = (
+                "CASE WHEN bodies.body_text IS NULL "
+                "OR instr(lower(bodies.body_text), lower(?)) = 0 THEN '' "
+                "ELSE substr(bodies.body_text, "
+                "max(1, instr(lower(bodies.body_text), lower(?)) - 40), 160) "
+                "END AS body_snippet"
+            )
+            snippet_params = [normalized_keyword, normalized_keyword]
+        if unread_only:
+            clauses.append("headers.seen = 0")
         if since_ts is not None:
             clauses.append("headers.date_ts >= ?")
             params.append(float(since_ts))
@@ -1058,9 +1145,12 @@ class MailHeaderIndex(DraftStoreMixin):
             rows = connection.execute(
                 f"""
                 SELECT headers.*,
-                       CASE WHEN bodies.message_key IS NULL THEN 0 ELSE 1 END AS body_cached,
+                       CASE WHEN bodies.message_key IS NULL
+                            OR bodies.format_version != {BODY_FORMAT_VERSION}
+                            THEN 0 ELSE 1 END AS body_cached,
                        COALESCE(bodies.truncated, 0) AS body_truncated,
-                       COALESCE(bodies.fetched_at, 0) AS body_fetched_at
+                       COALESCE(bodies.fetched_at, 0) AS body_fetched_at,
+                       {snippet_select}
                 FROM mail_headers AS headers
                 LEFT JOIN mail_bodies AS bodies
                   ON bodies.account_id = headers.account_id
@@ -1069,7 +1159,7 @@ class MailHeaderIndex(DraftStoreMixin):
                 ORDER BY headers.date_ts DESC, headers.uid DESC
                 LIMIT ?
                 """,
-                params,
+                [*snippet_params, *params],
             ).fetchall()
         has_more = len(rows) > page_limit
         return [
@@ -1087,11 +1177,14 @@ class MailHeaderIndex(DraftStoreMixin):
                 "history_complete": False,
                 "history_before_uid": 0,
                 "last_sync_at": 0.0,
+                "unread": 0,
             }
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT remote_state, COUNT(*) AS count FROM mail_headers
+                SELECT remote_state, COUNT(*) AS count,
+                       SUM(CASE WHEN seen = 0 THEN 1 ELSE 0 END) AS unread
+                FROM mail_headers
                 WHERE account_id = ? AND folder = ? AND uidvalidity = ?
                 GROUP BY remote_state
                 """,
@@ -1110,6 +1203,7 @@ class MailHeaderIndex(DraftStoreMixin):
                 (account_id, folder, state.uidvalidity),
             ).fetchone()
         counts = {str(row["remote_state"]): int(row["count"]) for row in rows}
+        unread = sum(int(row["unread"] or 0) for row in rows if row["remote_state"] == "active")
         return {
             "active": counts.get("active", 0),
             "remote_missing": counts.get("remote_missing", 0),
@@ -1118,4 +1212,5 @@ class MailHeaderIndex(DraftStoreMixin):
             "history_complete": state.history_complete,
             "history_before_uid": state.history_before_uid,
             "last_sync_at": state.last_sync_at,
+            "unread": unread,
         }

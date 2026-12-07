@@ -5,7 +5,7 @@
     "desc": "Personal multi-account email workbench for AstrBot with IMAP/SMTP, per-account proxies, local SQLite indexing, attachment management, proactive notifications, safe LLM drafts, and a responsive WebUI."
   },
   "views": {
-    "mailbox": {
+    "dashboard": {
       "title": "Mail Center",
       "description": "Read, compose, reply, forward, manage folders and attachments, and review Agent drafts."
     }

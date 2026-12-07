@@ -15,7 +15,7 @@
         document.documentElement.dataset.theme = theme;
       })();
     </script>
-    <link rel="stylesheet" href="./style.css?v=1.0.2" />
+    <link rel="stylesheet" href="./style.css?v=1.1.0" />
   </head>
   <body>
     <div class="app-shell">
@@ -133,13 +133,16 @@
             <div class="toolbar">
               <label class="search-field">
                 <span aria-hidden="true">⌕</span>
-                <input id="mail-search" type="search" placeholder="搜索主题或发件人" aria-label="搜索主题或发件人" />
+                <input id="mail-search" type="search" placeholder="搜索主题、发件人或正文" aria-label="搜索主题、发件人或已缓存正文" />
               </label>
               <input id="mail-since" class="date-input" type="date" title="开始日期" aria-label="开始日期" />
               <button id="search-button" class="row-action" type="button">查询</button>
             </div>
             <div id="sync-warning" class="notice warning hidden"></div>
-            <p id="message-count" class="list-label">—</p>
+            <div class="list-head">
+              <p id="message-count" class="list-label">—</p>
+              <button id="unread-filter" class="chip-toggle" type="button" aria-pressed="false" title="只显示未读邮件">仅未读</button>
+            </div>
             <div id="message-list" class="message-list" aria-live="polite"></div>
             <div class="list-footer">
               <button id="load-more-button" class="row-action hidden" type="button">加载更早邮件</button>
@@ -293,9 +296,32 @@
       </div>
     </div>
 
+    <!-- OAuth2 授权弹窗 -->
+    <div id="oauth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="oauth-modal-title">
+      <div class="panel modal-panel">
+        <h3 id="oauth-modal-title">OAuth2 授权</h3>
+        <p class="muted">账户：<span id="oauth-modal-account"></span></p>
+        <ol class="oauth-steps">
+          <li>点击下方按钮，在新标签页中登录并同意授权。</li>
+          <li>授权后浏览器会跳转到 <code>http://localhost/?code=…</code>，页面显示“无法访问”属于正常现象。</li>
+          <li>复制该页面地址栏中的完整网址，粘贴到下面并点击“完成授权”。</li>
+        </ol>
+        <button id="oauth-open-link" class="btn tonal" type="button">打开授权页面</button>
+        <label class="field">
+          <span>授权后的完整网址</span>
+          <input id="oauth-redirect-input" type="url" placeholder="http://localhost/?code=...&amp;state=..." autocomplete="off" />
+        </label>
+        <p class="muted">刷新令牌只保存在服务器的插件数据目录，不会下发到浏览器。</p>
+        <div class="modal-actions">
+          <button id="oauth-modal-cancel" class="row-action" type="button">取消</button>
+          <button id="oauth-modal-confirm" class="btn primary" type="button">完成授权</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 底部 Snackbar -->
     <div id="snackbar" class="snackbar hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./app.js?v=1.0.2"></script>
+    <script type="module" src="./app.js?v=1.1.0"></script>
   </body>
 </html>

@@ -80,6 +80,7 @@ class CachedMailBody:
     size_bytes: int
     truncated: bool
     fetched_at: float
+    html_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,3 +140,5 @@ class IndexedMailHeader:
     body_cached: bool
     body_truncated: bool
     body_fetched_at: float
+    seen: bool = True
+    snippet: str = ""
