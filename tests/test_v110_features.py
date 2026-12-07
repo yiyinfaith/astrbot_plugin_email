@@ -263,6 +263,14 @@ def test_keyword_search_matches_cached_body_with_snippet(tmp_path: Path):
     items, _ = index.list_headers_page("acc1", "INBOX", keyword="%")
     assert items == []
 
+    # 旧格式缓存既不参与正文匹配，也不提供片段
+    with index._connection() as connection:
+        connection.execute("UPDATE mail_bodies SET format_version = 0")
+    items, _ = index.list_headers_page("acc1", "INBOX", keyword="数据库迁移")
+    assert items == []
+    items, _ = index.list_headers_page("acc1", "INBOX", keyword="周报")
+    assert [item.uid for item in items] == [1] and items[0].snippet == ""
+
 
 # ---------- IMAP IDLE ----------
 

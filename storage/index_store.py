@@ -1121,6 +1121,7 @@ class MailHeaderIndex(DraftStoreMixin):
             params.extend([pattern, pattern, pattern, pattern])
             snippet_select = (
                 "CASE WHEN bodies.body_text IS NULL "
+                f"OR bodies.format_version != {BODY_FORMAT_VERSION} "
                 "OR instr(lower(bodies.body_text), lower(?)) = 0 THEN '' "
                 "ELSE substr(bodies.body_text, "
                 "max(1, instr(lower(bodies.body_text), lower(?)) - 40), 160) "
